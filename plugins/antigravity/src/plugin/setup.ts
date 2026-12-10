@@ -220,7 +220,7 @@ function registerHooks(ctx: PluginContext, state: ProviderState, layer: SessionL
     })),
     () => ctx.session.hook("context", async (input) => {
       if (!state.owned) return;
-      fork.calls.noteTools(input.sessionID, input.tools);
+      fork.calls.noteTools(input.sessionID, input.tools, input);
       input.options[INPUT_OPTION] = inputs.registry.offer(input.sessionID, await inputs.runtime.extend(input, await submittedFor(ctx, inputs.outbox, input.sessionID, input.messages)));
     }, HOOK_SCOPE),
     () => ctx.session.hook("title", async (input) => {

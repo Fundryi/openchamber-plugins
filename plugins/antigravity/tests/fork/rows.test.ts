@@ -42,10 +42,15 @@ test("an MCP call waits for its server and tool name before it becomes a row", (
 
 test("tool visibility keeps a missing inventory apart from an empty one", () => {
   const calls = createCallRegistry();
-  const catalog = ["openchamber_report", "openchamber_usage", "openchamber_workflow_answer"];
-  expect(calls.allowedTools("ses_1", catalog)).toEqual(["openchamber_usage"]);
-  calls.noteTools("ses_1", { execute: {} });
-  expect(calls.allowedTools("ses_1", catalog)).toEqual(["openchamber_usage"]);
+  const catalog = ["openchamber", "openchamber_report", "openchamber_image", "openchamber_memory", "openchamber_usage", "openchamber_workflow_answer"];
+  expect(calls.allowedTools("ses_1", catalog)).toEqual(["openchamber", "openchamber_image", "openchamber_memory", "openchamber_usage"]);
+  calls.noteTools("ses_1", { execute: {}, openchamber_report: {} });
+  expect(calls.allowedTools("ses_1", catalog)).toEqual(["openchamber", "openchamber_report", "openchamber_image", "openchamber_memory", "openchamber_usage"]);
+  const codeMode = "# Code Mode\n\n## Code Mode tools (call only inside `execute`)\n\n- openchamber (1 tool, none shown)\n- openchamber_memory (1 tool, none shown) // Memory\n- openchamber_usage (1 tool, none shown)\n- rea (274 tools, none shown)";
+  calls.noteTools("ses_1", { execute: { description: "Run JavaScript", input: {} }, openchamber_image: {}, openchamber_report: {} }, { system: [{ text: codeMode }], messages: [] });
+  expect(calls.allowedTools("ses_1", catalog)).toEqual(["openchamber", "openchamber_report", "openchamber_image", "openchamber_memory", "openchamber_usage"]);
+  calls.noteTools("ses_1", { execute: {}, openchamber_image: {} }, { system: [{ text: codeMode }], messages: [{ content: [{ type: "text", text: "The following tool namespaces are no longer available and must not be used: `openchamber_memory`." }] }] });
+  expect(calls.allowedTools("ses_1", catalog)).toEqual(["openchamber", "openchamber_image", "openchamber_usage"]);
   calls.noteTools("ses_1", { read: {} });
   expect(calls.allowedTools("ses_1", catalog)).toEqual([]);
   calls.noteTools("ses_1", { openchamber_report: {} });

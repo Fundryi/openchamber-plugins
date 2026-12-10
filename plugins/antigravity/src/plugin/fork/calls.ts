@@ -8,11 +8,39 @@ interface BridgeResult { readonly text: string; readonly ok: boolean }
 type Claim = { readonly id: string } | { readonly ambiguous: true } | undefined;
 
 interface Pending { readonly id: string; readonly tool: string; readonly args: unknown; claimed: boolean; result?: BridgeResult }
-interface Turn { agent: string | undefined; tools: Readonly<Record<string, unknown>> | undefined }
+interface ToolRequest {
+  readonly system?: readonly { readonly text?: string }[];
+  readonly messages?: readonly { readonly content?: readonly { readonly type: string; readonly text?: string }[] }[];
+}
+interface Turn { agent: string | undefined; tools: Readonly<Record<string, unknown>> | undefined; request?: ToolRequest | undefined }
+
+const LISTED = /^- (openchamber(?:_[a-z0-9_]+)?) \(\d+ tools?\b/gm;
+const REMOVED = /tool namespaces are no longer available and must not be used: ([^\n]*)/g;
+const SUPERSEDES = "This catalog supersedes the previous Code Mode tool catalog.";
+
+function toolDescription(tool: unknown): string {
+  return typeof tool === "object" && tool !== null && "description" in tool && typeof tool.description === "string" ? tool.description : "";
+}
+
+function requestTexts(request: ToolRequest | undefined): string[] {
+  const system = (request?.system ?? []).map((part) => part.text ?? "");
+  const messages = (request?.messages ?? []).flatMap((message) => (message.content ?? []).flatMap((part) => part.type === "text" && typeof part.text === "string" ? [part.text] : []));
+  return [...system, ...messages];
+}
+
+function codeModeNames(texts: readonly string[]): Set<string> {
+  const names = new Set<string>();
+  for (const text of texts) {
+    if (text.includes(SUPERSEDES)) names.clear();
+    for (const match of text.matchAll(LISTED)) names.add(match[1]!);
+    for (const match of text.matchAll(REMOVED)) for (const name of match[1]!.matchAll(/`([^`]+)`/g)) names.delete(name[1]!);
+  }
+  return names;
+}
 
 export interface CallRegistry {
   turn(sessionID: string, agent: string): void;
-  noteTools(sessionID: string, tools: Readonly<Record<string, unknown>> | undefined): void;
+  noteTools(sessionID: string, tools: Readonly<Record<string, unknown>> | undefined, request?: ToolRequest): void;
   agent(sessionID: string): string | undefined;
   allowedTools(sessionID: string, catalog: readonly string[]): readonly string[];
   add(sessionID: string, id: string, tool: string, args: unknown): void;
@@ -46,13 +74,22 @@ export function createCallRegistry(): CallRegistry {
       pending.delete(sessionID);
       turnOf(sessionID).agent = agent;
     },
-    noteTools(sessionID, tools) { turnOf(sessionID).tools = tools; },
+    noteTools(sessionID, tools, request) {
+      const turn = turnOf(sessionID);
+      turn.tools = tools;
+      turn.request = request;
+    },
     agent: (sessionID) => turns.get(sessionID)?.agent,
     allowedTools(sessionID, catalog) {
-      const offered = turns.get(sessionID)?.tools;
-      const known = offered === undefined ? [] : catalog.filter((name) => Object.hasOwn(offered, name));
-      if (offered !== undefined && (known.length || !Object.hasOwn(offered, CODE_MODE_TOOL))) return known;
-      return catalog.filter((name) => !DEFAULT_HIDDEN_TOOLS.includes(name));
+      const turn = turns.get(sessionID);
+      const offered = turn?.tools;
+      const defaults = catalog.filter((name) => !DEFAULT_HIDDEN_TOOLS.includes(name));
+      if (offered === undefined) return defaults;
+      const direct = catalog.filter((name) => Object.hasOwn(offered, name));
+      if (!Object.hasOwn(offered, CODE_MODE_TOOL)) return direct;
+      const listed = codeModeNames([toolDescription(offered[CODE_MODE_TOOL]), ...requestTexts(turn?.request)]);
+      const inside = listed.size ? catalog.filter((name) => listed.has(name)) : defaults;
+      return catalog.filter((name) => direct.includes(name) || inside.includes(name));
     },
     add(sessionID, id, tool, args) {
       const list = pending.get(sessionID) ?? [];
