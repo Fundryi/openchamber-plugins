@@ -4,7 +4,7 @@ import { createRenderer, formatToolResult, type Renderer } from "../language-mod
 import type { AgentUpdate, ToolCallReport } from "../types.js";
 import { toolNameForKind } from "../tool-name.js";
 import type { CallRegistry } from "./calls.js";
-import { OPENCHAMBER_SERVER, PLAN_CALL_ID, TODO_TOOL } from "./names.js";
+import { isOpenChamberServer, PLAN_CALL_ID, TODO_TOOL } from "./names.js";
 
 const MCP_PREFIX = /^MCP Tool [^\n]*\n/;
 
@@ -45,8 +45,8 @@ function modeOf(report: ToolCallReport, final = false): Mode | undefined {
   const input = record(report.rawInput);
   const mcp = report.name === "call_mcp_tool" || (input !== undefined && ("ServerName" in input || "ToolName" in input));
   const named = typeof input?.ServerName === "string" && typeof input.ToolName === "string";
-  if (mcp && !final && (!named || (input?.ServerName === OPENCHAMBER_SERVER && !("Arguments" in input)))) return undefined;
-  if (input?.ServerName === OPENCHAMBER_SERVER && typeof input.ToolName === "string") return { type: "openchamber", tool: input.ToolName, args: input.Arguments ?? {} };
+  if (mcp && !final && (!named || (isOpenChamberServer(input?.ServerName) && !("Arguments" in input!)))) return undefined;
+  if (input && isOpenChamberServer(input.ServerName) && typeof input.ToolName === "string") return { type: "openchamber", tool: input.ToolName, args: input.Arguments ?? {} };
   if (report.name === "update_steps" && Array.isArray(input?.steps)) return { type: "todo" };
   if (report.rawInput !== undefined) return { type: "plain" };
   return undefined;

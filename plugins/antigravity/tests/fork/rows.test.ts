@@ -32,8 +32,8 @@ test("an OpenChamber call becomes its own row as soon as its input arrives and e
 
 test("an MCP call waits for its server and tool name before it becomes a row", () => {
   const { renderer } = setup();
-  expect(renderer.push({ kind: "tool-call", call: { toolCallId: "m", name: "call_mcp_tool", kind: "execute", title: "MCP", status: "in_progress", rawInput: { ServerName: "openchamber" } } })).toEqual([]);
-  const started = renderer.push({ kind: "tool-call-update", call: { toolCallId: "m", rawInput: render } });
+  expect(renderer.push({ kind: "tool-call", call: { toolCallId: "m", name: "call_mcp_tool", kind: "execute", title: "MCP", status: "in_progress", rawInput: { ServerName: "openchamber_63affac7" } } })).toEqual([]);
+  const started = renderer.push({ kind: "tool-call-update", call: { toolCallId: "m", rawInput: { ...render, ServerName: "openchamber_63affac7" } } });
   expect(started).toEqual([{ type: "tool-call", toolCallId: "m", toolName: "openchamber_render", input: JSON.stringify(render.Arguments), providerExecuted: true }]);
   const partial = renderer.push({ kind: "tool-call", call: { toolCallId: "p", name: "call_mcp_tool", kind: "execute", title: "MCP", status: "in_progress", rawInput: { ServerName: "other" } } });
   expect(partial).toEqual([]);
