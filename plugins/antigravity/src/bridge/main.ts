@@ -34,6 +34,7 @@ const running = new Map<string | number, AbortController>();
 const isRecord = (value: unknown): value is Args => value !== null && typeof value === "object" && !Array.isArray(value);
 const send = (message: object): void => { process.stdout.write(`${JSON.stringify(message)}\n`); };
 const failure = (action: unknown, error: object): Envelope => ({ schemaVersion: 1, ok: false, action: typeof action === "string" ? action : "unknown", error });
+const result = (envelope: Envelope) => ({ text: JSON.stringify(envelope), ok: envelope.ok });
 
 function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
@@ -115,7 +116,6 @@ async function allowedTools(signal: AbortSignal): Promise<readonly ToolEntry[] |
 }
 
 async function callTool(name: unknown, input: unknown, signal: AbortSignal): Promise<{ text: string; ok: boolean }> {
-  const result = (envelope: Envelope) => ({ text: JSON.stringify(envelope), ok: envelope.ok });
   if (name === "openchamber_render") return result(failure("render.page", { message: PAGES_REFUSED, kind: "usage" }));
   const allowed = await allowedTools(signal);
   if (!allowed) return result(failure(undefined, { message: "OpenChamber's tool list is unavailable right now, so nothing ran. Try again.", kind: "runtime" }));
@@ -137,12 +137,11 @@ async function callTool(name: unknown, input: unknown, signal: AbortSignal): Pro
   if (card && claimed === undefined) return result(failure(args.action, { message: "Could not attach the card to this chat; try again.", kind: "runtime" }));
   let outcome = await postCall(tool, args, claimed ?? `antigravity-${randomUUID()}`, deadline);
   if (timedOut()) outcome = result(failure(args.action, { message: CARD_TIMEOUT, kind: "runtime" }));
-  if (claimed !== undefined) await ask("/end", { callID: claimed, ...outcome }, card ? deadline : signal);
+  if (claimed !== undefined) await ask("/end", { callID: claimed, ...outcome }, signal);
   return outcome;
 }
 
 async function postCall(tool: ToolEntry, args: Args, callID: string, signal: AbortSignal): Promise<{ text: string; ok: boolean }> {
-  const result = (envelope: Envelope) => ({ text: JSON.stringify(envelope), ok: envelope.ok });
   try {
     const response = await post(url ?? "", token, JSON.stringify({ input: args, sessionID, callID, tool: tool.name }), signal);
     const parsed = parseJson(response.text);

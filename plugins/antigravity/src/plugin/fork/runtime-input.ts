@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Message, PluginContext } from "../host.js";
 import { DeliveryNotRecorded, type PromptPart, type SubmittedInput } from "../types.js";
 
-export interface ContextHookInput {
+interface ContextHookInput {
   readonly sessionID: string;
   readonly system: readonly { readonly text: string }[];
   readonly messages: readonly Message[];
@@ -196,15 +196,15 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
   const pending = new WeakMap<readonly string[], Pending>();
   const deliveries = new WeakMap<readonly string[], Delivery>();
 
-  const runtimeEntries = async (request: ContextHookInput): Promise<RuntimeEntry[]> => {
-    const records = recordList(await ctx.session.context({ sessionID: request.sessionID }));
+  const runtimeEntries = async (sessionID: string, suffixIDs: readonly string[]): Promise<RuntimeEntry[]> => {
+    const records = recordList(await ctx.session.context({ sessionID }));
     if (records === undefined) return [];
-    const handed = new Set(storedIDs(await ctx.storage.get(HANDED_PREFIX + request.sessionID)));
+    const handed = new Set(storedIDs(await ctx.storage.get(HANDED_PREFIX + sessionID)));
     const byID = new Map(records.flatMap((record) => (isRecord(record) && typeof record.id === "string" ? [[record.id, record] as const] : [])));
-    return messagesAfterLastAssistant(request.messages).flatMap((message) => {
-      if (typeof message.id !== "string" || handed.has(message.id)) return [];
-      const text = runtimeText(byID.get(message.id));
-      return text === undefined ? [] : [{ id: message.id, part: { kind: "text" as const, text } }];
+    return suffixIDs.flatMap((id) => {
+      if (handed.has(id)) return [];
+      const text = runtimeText(byID.get(id));
+      return text === undefined ? [] : [{ id, part: { kind: "text" as const, text } }];
     });
   };
 
@@ -216,16 +216,14 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
     } catch {
       throw new DeliveryNotRecorded();
     }
-    const fresh = state.entries.filter((entry) => !handed.includes(entry.id));
-    for (const entry of state.entries) {
-      if (fresh.includes(entry)) continue;
-      const index = state.parts.indexOf(entry.part);
-      if (index >= 0) state.parts.splice(index, 1);
-    }
+    const handedSet = new Set(handed);
+    const fresh = state.entries.filter((entry) => !handedSet.has(entry.id));
+    if (fresh.length !== state.entries.length) state.parts.splice(0, state.entries.length, ...fresh.map((entry) => entry.part));
     if (fresh.length === 0 && state.userParts === 0) throw new NothingToSend();
     await handOver();
     if (fresh.length === 0) return;
-    const kept = handed.filter((id) => state.suffixIDs.includes(id));
+    const suffixSet = new Set(state.suffixIDs);
+    const kept = handed.filter((id) => suffixSet.has(id));
     try {
       await ctx.storage.set(key, [...kept, ...fresh.map((entry) => entry.id)]);
     } catch {
@@ -244,10 +242,10 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
   return {
     async extend(request, submitted) {
       if (submitted === undefined) return undefined;
-      const entries = await runtimeEntries(request).catch((): RuntimeEntry[] => []);
+      const suffixIDs = messagesAfterLastAssistant(request.messages).flatMap((message) => (typeof message.id === "string" ? [message.id] : []));
+      const entries = await runtimeEntries(request.sessionID, suffixIDs).catch((): RuntimeEntry[] => []);
       const parts = [...entries.map((entry) => entry.part), ...submitted.parts];
       const messageIDs = [...submitted.messageIDs];
-      const suffixIDs = messagesAfterLastAssistant(request.messages).flatMap((message) => (typeof message.id === "string" ? [message.id] : []));
       pending.set(messageIDs, {
         sessionID: request.sessionID, parts, entries, userParts: submitted.parts.length, suffixIDs, context: openchamberContext(request.system, request.messages),
       });

@@ -10,6 +10,21 @@ import { createLink } from "../../src/plugin/fork/link.js";
 
 const bridge = fileURLToPath(new URL("../../src/bridge/main.ts", import.meta.url));
 
+type RpcReply = { result?: { tools?: { name: string }[]; content?: { text: string }[]; isError?: boolean } };
+
+function createRpc(child: { stdin: NodeJS.WritableStream; stdout: NodeJS.ReadableStream }) {
+  const replies = new Map<number, (message: RpcReply) => void>();
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    replies.get(message.id)?.(message);
+  });
+  let next = 0;
+  return (method: string, params: unknown) => new Promise<RpcReply>((resolve) => {
+    replies.set(++next, resolve);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: next, method, params })}\n`);
+  });
+}
+
 test("the bridge posts with the CLI's call id, reports its text, hides tools and asks before secret.run", async () => {
   const posted: { callID: string; tool: string; input: Record<string, unknown> }[] = [];
   const server = createServer((request, response) => {
@@ -38,16 +53,7 @@ test("the bridge posts with the CLI's call id, reports its text, hides tools and
     env: { ...process.env, ...env, OPENCHAMBER_AGENT_TOOL_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/t`, OPENCHAMBER_AGENT_TOOL_TOKEN: "t", OPENCHAMBER_SESSION_ID: "ses_1" },
     stdio: ["pipe", "pipe", "inherit"],
   });
-  const replies = new Map<number, (message: { result?: { tools?: { name: string }[]; content?: { text: string }[]; isError?: boolean } }) => void>();
-  createInterface({ input: child.stdout }).on("line", (line) => {
-    const message = JSON.parse(line);
-    replies.get(message.id)?.(message);
-  });
-  let next = 0;
-  const rpc = (method: string, params: unknown) => new Promise<Parameters<NonNullable<ReturnType<typeof replies.get>>>[0]>((resolve) => {
-    replies.set(++next, resolve);
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: next, method, params })}\n`);
-  });
+  const rpc = createRpc(child);
   try {
     expect(((await rpc("tools/list", {})).result?.tools ?? []).map((tool) => tool.name)).toEqual(["openchamber_report", "openchamber_notify", "openchamber_secret"]);
     calls.noteTools("ses_1", { read: {} });
@@ -92,20 +98,12 @@ test("without an answer from the link the bridge lists the default tools and run
     env: { ...process.env, OPENCHAMBER_ANTIGRAVITY_LINK_URL: "http://127.0.0.1:9", OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: "x", OPENCHAMBER_AGENT_TOOL_URL: "http://127.0.0.1:9/t", OPENCHAMBER_AGENT_TOOL_TOKEN: "t", OPENCHAMBER_SESSION_ID: "ses_1" },
     stdio: ["pipe", "pipe", "inherit"],
   });
-  const replies = new Map<number, (message: { result?: { tools?: { name: string }[]; content?: { text: string }[]; isError?: boolean } }) => void>();
-  createInterface({ input: child.stdout }).on("line", (line) => {
-    const message = JSON.parse(line);
-    replies.get(message.id)?.(message);
-  });
-  const rpc = (id: number, method: string, params: unknown) => new Promise<Parameters<NonNullable<ReturnType<typeof replies.get>>>[0]>((resolve) => {
-    replies.set(id, resolve);
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-  });
+  const rpc = createRpc(child);
   try {
-    const listed = ((await rpc(1, "tools/list", {})).result?.tools ?? []).map((tool) => tool.name);
+    const listed = ((await rpc("tools/list", {})).result?.tools ?? []).map((tool) => tool.name);
     expect(listed).toContain("openchamber_usage");
     expect(listed).not.toContain("openchamber_report");
-    const call = await rpc(2, "tools/call", { name: "openchamber_usage", arguments: { action: "usage.read" } });
+    const call = await rpc("tools/call", { name: "openchamber_usage", arguments: { action: "usage.read" } });
     expect(call.result?.isError).toBe(true);
     expect(call.result?.content?.[0]?.text).toContain("tool list is unavailable");
   } finally {

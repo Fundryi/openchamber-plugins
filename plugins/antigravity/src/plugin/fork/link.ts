@@ -2,13 +2,13 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-export const LINK_URL_ENV = "OPENCHAMBER_ANTIGRAVITY_LINK_URL";
-export const LINK_TOKEN_ENV = "OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN";
+const LINK_URL_ENV = "OPENCHAMBER_ANTIGRAVITY_LINK_URL";
+const LINK_TOKEN_ENV = "OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN";
 const BODY_LIMIT = 8 * 1024 * 1024;
 
 export type LinkHandler = (route: string, body: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
 
-export interface Link {
+interface Link {
   env(): Promise<Record<string, string>>;
   close(): Promise<void>;
 }

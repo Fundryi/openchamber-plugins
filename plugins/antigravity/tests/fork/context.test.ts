@@ -4,17 +4,17 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROVIDER_ID, SDK_PACKAGE, toModelInfo, type ModelGroup } from "../src/plugin/catalog.js";
-import { DEFAULT_CONTEXT_WINDOW } from "../src/plugin/context-window.js";
-import { contextUpdate, createRuntimeInput, NothingToSend, openchamberContext, runtimeText } from "../src/plugin/fork/runtime-input.js";
-import { AGENT_HEADER, INPUT_OPTION, KIND_HEADER, NO_INPUT_NOTICE, SESSION_HEADER } from "../src/plugin/language-model.js";
-import { createPlugin } from "../src/plugin/setup.js";
-import { createFakeContext, type FakeContext, type SessionHookInput } from "./support/fake-context.js";
+import { PROVIDER_ID, SDK_PACKAGE, toModelInfo, type ModelGroup } from "../../src/plugin/catalog.js";
+import { DEFAULT_CONTEXT_WINDOW } from "../../src/plugin/context-window.js";
+import { contextUpdate, createRuntimeInput, NothingToSend, openchamberContext, runtimeText } from "../../src/plugin/fork/runtime-input.js";
+import { AGENT_HEADER, INPUT_OPTION, KIND_HEADER, NO_INPUT_NOTICE, SESSION_HEADER } from "../../src/plugin/language-model.js";
+import { createPlugin } from "../../src/plugin/setup.js";
+import { createFakeContext, type FakeContext, type SessionHookInput } from "../support/fake-context.js";
 
 type Messages = SessionHookInput<"title">["messages"];
 type Cleanup = () => Promise<void> | void;
 
-const FIXTURE = fileURLToPath(new URL("./fixtures/fake-agent.ts", import.meta.url));
+const FIXTURE = fileURLToPath(new URL("../fixtures/fake-agent.ts", import.meta.url));
 const SESSION_ID = "session-1";
 const NEON_GROUP: ModelGroup = { id: "gemini-4-neon", name: "Gemini 4 Neon", variants: [] };
 const MODEL_REF = { id: "gemini-4-neon", providerID: PROVIDER_ID };

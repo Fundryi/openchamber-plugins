@@ -37,7 +37,7 @@ function resultText(result: unknown): string {
 
 function isTool(part: Part): boolean {
   return part != null && part.providerExecuted === true && typeof part.name === "string"
-    && (part.name.startsWith("antigravity_") || isForkRow(part.name, part.providerExecuted)) && (part.type === "tool-call" || part.type === "tool-result");
+    && (part.name.startsWith("antigravity_") || isForkRow(part.name)) && (part.type === "tool-call" || part.type === "tool-result");
 }
 
 function textPart(result: Part, call?: Part): Part {

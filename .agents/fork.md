@@ -4,14 +4,21 @@ Owner decision 2026-12-10: Antigravity chats get OpenChamber parity. These rules
 
 ## Keeping the rebase small
 
-- Fork behaviour lives in new files: `plugins/antigravity/src/bridge/` and `plugins/antigravity/src/plugin/fork/`, tests in `plugins/antigravity/tests/fork/`.
-- Upstream files get hook points of a few lines only, no refactors or moved code. Current hook points: `language-model.ts` (`Dependencies.renderer`), `setup.ts` (creates the fork, passes the link env to the CLI, notes the offered tools in the scoped `context` hook, forgets a deleted session, closes the link), `handoff.ts` (`isForkRow` in `isTool`), `acp/client.ts` (ACP `plan` updates). On a rebase conflict, keep upstream's change and re-add the hook line.
+- Fork behaviour lives in new files: `plugins/antigravity/src/bridge/` and `plugins/antigravity/src/plugin/fork/`, tests in `plugins/antigravity/tests/fork/`. The first fork commit also added `src/plugin/acp/openchamber-mcp.ts` and `tests/acp/openchamber-mcp.test.ts`; they stay where they are.
+- Upstream files get hook points of a few lines only, no refactors or moved code. On a rebase conflict, keep upstream's change and re-add the hook line. Current hook points:
+  - `types.ts`: `newSession`/`resumeSession` take the owning session id; `TurnObserver.beforePrompt` takes the conversation id; `onDispatched`.
+  - `acp/client.ts`: `mcpServers` from `openchamberServers` (`acp/openchamber-mcp.ts`, a fork file) in `session/new` and `session/resume`; ACP `plan` updates.
+  - `acp/session.ts`: passes the session id to `newSession`/`resumeSession` and `conversation.sessionId` to `beforePrompt`; calls `onDispatched` after the prompt request is sent.
+  - `language-model.ts`: `Dependencies.renderer`, the `beforeSend` conversation id, `afterSend`, and `NothingToSend` rendered as the no-input notice.
+  - `setup.ts`: creates the fork and `runtime`; passes the link env to the CLI; wires `renderer`, `beforeSend` and `afterSend`; in the scoped `context` hook notes the offered tools and wraps `submittedFor` with `runtime.extend`; the `title` hook tries `generatedTitle` before `localTitle`; a deleted session is forgotten in `calls` and `runtime`; cleanup closes the link.
+  - `handoff.ts`: `isForkRow` in `isTool`.
+  - `tooling/plugins/antigravity.ts` (and its test): builds and checks `dist/plugin/openchamber-bridge.js`.
 
 ## OpenChamber tools (replaces "OpenChamber's agent tools are not offered to the CLI")
 
 - The CLI gets a stdio MCP server `openchamber` (`src/bridge/main.ts`, from `acp/openchamber-mcp.ts`) that forwards calls to OpenChamber's agent-tool endpoint.
 - The bridge and the extension talk over a loopback HTTP link (`fork/link.ts`): `127.0.0.1`, random port, a random bearer token per plugin instance, handed to the bridge only in its MCP `env`. It starts on the first CLI start.
-- `/begin`: the extension finds the CLI's pending `call_mcp_tool` call for that session with `ServerName` `openchamber`, the same `ToolName` and deep-equal `Arguments`, waiting up to 2 s for the ACP update (`fork/calls.ts`). The bridge posts with that tool call id as `callID`, because OpenChamber joins waiting pages and secret cards on session id + call id, and the chat answers with the row's call id. Identical concurrent calls take the oldest row, since their input is the same. No match: a fresh `antigravity-<uuid>`.
+- `/begin`: the extension finds the CLI's pending `call_mcp_tool` call for that session with `ServerName` `openchamber`, the same `ToolName` and deep-equal `Arguments`, waiting up to 2 s for the ACP update (`fork/calls.ts`). The bridge posts with that tool call id as `callID`, because OpenChamber joins secret cards on session id + call id, and the chat answers with the row's call id. Identical concurrent calls take the oldest row, since their input is the same. No match: a fresh `antigravity-<uuid>`.
 - Card actions (`secret.request`, `secret.run`, `secret.forget` with `saved`) need a claimed row, because a card on another id cannot be answered: without one they are refused at once, and with more than one identical candidate they are refused with "ask for one secret at a time".
 - `/end`: the bridge reports OpenChamber's exact response text before it answers the CLI, so the row shows that text instead of the CLI's `MCP Tool <name>` copy. It is accepted only for a claimed (session, call id) pair, and results are kept per session; a fresh fallback id sends no `/end`.
 - A new turn's renderer drops the session's pending calls and results left from earlier turns, so a cancelled turn leaves nothing behind.
@@ -32,7 +39,7 @@ Owner decision 2026-12-10: Antigravity chats get OpenChamber parity. These rules
 
 ## Context: runtime messages, OpenChamber context, titles
 
-Code: `src/plugin/fork/runtime-input.ts`, `src/plugin/fork/title.ts`. Hook points in `setup.ts`: the `context` hook wraps `submittedFor` with `runtime.extend`, `beforeSend` wraps `recordHandover` with `runtime.beforeSend`, the `title` hook tries `generatedTitle` before `localTitle`, and a deleted session also calls `runtime.forget`. Elsewhere: `TurnObserver.beforePrompt` receives the ACP session id and `onDispatched` fires once the prompt request is sent (`types.ts`, `acp/session.ts`); `language-model.ts` passes both on and renders `NothingToSend` as the no-input notice. Test: `tests/fork-context.test.ts`.
+Code: `src/plugin/fork/runtime-input.ts`, `src/plugin/fork/title.ts`. Test: `tests/fork/context.test.ts`.
 
 ### Runtime messages
 

@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 
-export const MATCH_BUDGET_MS = 2_000;
-export const DEFAULT_HIDDEN_TOOLS: readonly string[] = ["openchamber_report", "openchamber_workflow_answer"];
+const MATCH_BUDGET_MS = 2_000;
+const DEFAULT_HIDDEN_TOOLS: readonly string[] = ["openchamber_report", "openchamber_workflow_answer"];
 const CODE_MODE_TOOL = "execute";
 
-export interface BridgeResult { readonly text: string; readonly ok: boolean }
-export type Claim = { readonly id: string } | { readonly ambiguous: true } | undefined;
+interface BridgeResult { readonly text: string; readonly ok: boolean }
+type Claim = { readonly id: string } | { readonly ambiguous: true } | undefined;
 
 interface Pending { readonly id: string; readonly tool: string; readonly args: unknown; claimed: boolean; result?: BridgeResult }
 interface Turn { agent: string | undefined; tools: Readonly<Record<string, unknown>> | undefined }

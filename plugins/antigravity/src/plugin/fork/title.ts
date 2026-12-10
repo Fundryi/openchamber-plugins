@@ -1,19 +1,19 @@
 import { PROVIDER_ID } from "../catalog.js";
 import type { Message } from "../host.js";
 
-export interface TitleModel {
+interface TitleModel {
   readonly providerID: string;
   readonly id: string;
   readonly variant?: string;
 }
 
-export interface TitleHost {
+interface TitleHost {
   readonly agent: { get(input: { agentID: string; location: { directory: string } }): Promise<unknown> };
   readonly model?: { list(): Promise<unknown>; default(): Promise<unknown> };
   readonly experimental?: { readonly generate?: { text(input: { prompt: string; model: TitleModel }): Promise<unknown> } };
 }
 
-export interface TitleRequest {
+interface TitleRequest {
   readonly system: readonly { readonly text: string }[];
   readonly messages: readonly Message[];
 }
@@ -38,7 +38,7 @@ function modelRef(value: unknown): TitleModel | undefined {
   return { providerID: value.providerID, id: value.id, ...(typeof value.variant === "string" ? { variant: value.variant } : {}) };
 }
 
-export async function titleModel(host: TitleHost, directory: string): Promise<TitleModel | undefined> {
+async function titleModel(host: TitleHost, directory: string): Promise<TitleModel | undefined> {
   const agent = unwrap(await host.agent.get({ agentID: TITLE_AGENT, location: { directory } }).catch(() => undefined));
   const configured = isRecord(agent) ? agent.model : undefined;
   if (configured !== undefined) return modelRef(configured);
@@ -59,12 +59,12 @@ function textOf(message: Message): string {
   return content.map((part: unknown) => (isRecord(part) && typeof part.text === "string" ? part.text : "")).filter(Boolean).join("\n");
 }
 
-export function titlePrompt(request: TitleRequest): string {
+function titlePrompt(request: TitleRequest): string {
   const user = request.messages.filter((message) => message.role === "user").map(textOf);
   return [...request.system.map((entry) => entry.text), ...user].filter((text) => text.trim() !== "").join("\n\n");
 }
 
-export function cleanTitle(text: unknown): string | undefined {
+function cleanTitle(text: unknown): string | undefined {
   if (typeof text !== "string") return undefined;
   const line = text.split("\n").map((value) => value.trim().replace(QUOTES, "").trim()).find(Boolean);
   return line === undefined ? undefined : line.slice(0, TITLE_LIMIT);
