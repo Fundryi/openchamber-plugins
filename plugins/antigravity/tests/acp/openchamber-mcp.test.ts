@@ -93,15 +93,22 @@ test("the bridge lists OpenChamber's tools and posts calls to the agent-tool end
     expect((await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } })).result?.protocolVersion).toBe("2025-06-18");
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     const listed = (await rpc("tools/list", {})).result?.tools ?? [];
-    expect(listed.map((tool) => tool.name)).toContain("openchamber_render");
-    expect(listed.find((tool) => tool.name === "openchamber_render")?.inputSchema).toMatchObject({ type: "object" });
+    expect(listed.map((tool) => tool.name)).toContain("openchamber_notify");
+    expect(listed.map((tool) => tool.name)).not.toContain("openchamber_render");
+    expect(listed.find((tool) => tool.name === "openchamber_notify")?.inputSchema).toMatchObject({ type: "object" });
 
-    const shown = await rpc("tools/call", { name: "openchamber_render", arguments: { action: "ignored", parameters: { title: "Pick", ui: "root = Stack([])", awaitAnswer: "true" } } });
+    const page = await rpc("tools/call", { name: "openchamber_render", arguments: { action: "render.page", parameters: { title: "Pick", ui: "root = Stack([])" } } });
+    expect(page.result?.isError).toBe(true);
+    expect(page.result?.content?.[0]?.text).toContain("UI block");
+    const umbrella = await rpc("tools/call", { name: "openchamber", arguments: { action: "render.page", parameters: { html: "<p>x</p>" } } });
+    expect(umbrella.result?.isError).toBe(true);
+
+    const shown = await rpc("tools/call", { name: "openchamber_notify", arguments: { action: "ignored", parameters: { title: "Pick", message: "m", showWhenFocused: "true" } } });
     expect(shown.result?.isError).toBe(false);
-    expect(JSON.parse(shown.result?.content?.[0]?.text ?? "")).toMatchObject({ ok: true, action: "render.page" });
+    expect(JSON.parse(shown.result?.content?.[0]?.text ?? "")).toMatchObject({ ok: true, action: "notify.send" });
     expect(received[0]?.headers.authorization).toBe("Bearer token-1");
     expect(received[0]?.headers["content-type"]).toBe("application/json");
-    expect(received[0]?.body).toMatchObject({ sessionID: "ses_1", tool: "openchamber_render", input: { action: "render.page", title: "Pick", ui: "root = Stack([])", awaitAnswer: true } });
+    expect(received[0]?.body).toMatchObject({ sessionID: "ses_1", tool: "openchamber_notify", input: { action: "notify.send", title: "Pick", message: "m", showWhenFocused: true } });
     expect(typeof received[0]?.body.callID).toBe("string");
 
     const failed = await rpc("tools/call", { name: "openchamber_usage", arguments: { action: "usage.read" } });

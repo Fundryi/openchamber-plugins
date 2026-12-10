@@ -1,0 +1,78 @@
+import type { PluginContext } from "../host.js";
+import type { Renderer } from "../language-model.js";
+import { createCallRegistry, type CallRegistry } from "./calls.js";
+import { createLink, type LinkHandler } from "./link.js";
+import { createRowsRenderer } from "./rows.js";
+import { secretCommand } from "./secret.js";
+
+export interface Fork {
+  readonly calls: CallRegistry;
+  env(): Promise<Record<string, string>>;
+  renderer(turn: { readonly sessionID: string; readonly agent: string; readonly directory?: string }): Renderer;
+  close(): Promise<void>;
+}
+
+type Permission = Pick<PluginContext["permission"], "assert">;
+
+const CARD_UNATTACHED = "Could not attach the card to this chat; try again.";
+const CARD_AMBIGUOUS = "Ask for one secret at a time.";
+
+function hasErrorName(error: unknown, name: string): boolean {
+  return typeof error === "object" && error !== null
+    && (("_tag" in error && error._tag === name) || ("name" in error && error.name === name));
+}
+
+function declined(error: unknown): string {
+  if (hasErrorName(error, "Tool.Error") && typeof error === "object" && error !== null && "error" in error && hasErrorName(error.error, "Permission.CorrectedError")) {
+    const cause = error.error as { feedback?: unknown };
+    const feedback = cause.feedback ?? ("message" in error ? error.message : undefined);
+    if (typeof feedback === "string") return `The user declined to run this command and said: ${feedback}`;
+  }
+  return "The user declined to run this command.";
+}
+
+export function linkHandler(calls: CallRegistry, permission: Permission): LinkHandler {
+  return async (route, body, signal) => {
+    const sessionID = typeof body.sessionID === "string" ? body.sessionID : undefined;
+    if (route === "/tools") {
+      const names = Array.isArray(body.names) ? body.names.filter((name): name is string => typeof name === "string") : [];
+      return { tools: sessionID ? calls.allowedTools(sessionID, names) : [] };
+    }
+    if (route === "/end") {
+      const accepted = sessionID !== undefined && typeof body.callID === "string" && typeof body.text === "string"
+        && calls.finish(sessionID, body.callID, { text: body.text, ok: body.ok === true });
+      return { accepted };
+    }
+    if (route !== "/begin" || !sessionID || typeof body.tool !== "string") return {};
+    const card = body.card === true;
+    const claim = await calls.claim(sessionID, body.tool, body.arguments, { single: card, signal });
+    if (claim && "ambiguous" in claim) return { denied: CARD_AMBIGUOUS };
+    const callID = claim?.id;
+    if (card && callID === undefined) return { denied: CARD_UNATTACHED };
+    if (body.command === undefined) return { callID };
+    const command = secretCommand(body.command);
+    if ("error" in command) return { callID, denied: command.error };
+    const agent = calls.agent(sessionID);
+    if (!agent) return { callID, denied: "Antigravity could not tell which agent is running this turn, so the command was not approved." };
+    try {
+      await permission.assert({ sessionID, agent, action: "shell", resources: [command.line], save: [`${command.program} *`] });
+      return { callID };
+    } catch (error) {
+      return { callID, denied: declined(error) };
+    }
+  };
+}
+
+export function createFork(ctx: Pick<PluginContext, "permission">): Fork {
+  const calls = createCallRegistry();
+  const link = createLink(linkHandler(calls, ctx.permission));
+  return {
+    calls,
+    env: () => link.env().catch(() => ({})),
+    renderer({ sessionID, agent, directory }) {
+      calls.turn(sessionID, agent);
+      return createRowsRenderer({ sessionID, calls, ...(directory === undefined ? {} : { directory }) });
+    },
+    close: () => link.close(),
+  };
+}

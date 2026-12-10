@@ -7,6 +7,7 @@ import { AgentFailure, type AgentConnection, type AgentSession, type AgentUpdate
 import { childEnvironment } from "./child-env.js";
 import { isExecutablePathAbsolute } from "./binary.js";
 import { openchamberServers } from "./openchamber-mcp.js";
+import { planUpdate } from "../fork/names.js";
 import { classifyFailure, EXITED_HINT, NOT_FOUND_HINT, UNRESPONSIVE_HINT } from "./failure.js";
 import { processSpawnOptions, terminateTree } from "./process-tree.js";
 
@@ -73,6 +74,7 @@ function toUpdate(update: SessionUpdate): AgentUpdate | undefined {
   if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
     return { kind: update.sessionUpdate === "tool_call" ? "tool-call" : "tool-call-update", call: toolReport(update) };
   }
+  if (update.sessionUpdate === "plan") return planUpdate(update.entries);
   return undefined;
 }
 
@@ -115,6 +117,7 @@ function normalizeUpdate(value: unknown): SessionUpdate | undefined {
     if (typeof update.used !== "number" || !Number.isFinite(update.used) || typeof update.size !== "number" || !Number.isFinite(update.size)) return undefined;
     return { sessionUpdate: tag, used: update.used, size: update.size };
   }
+  if (tag === "plan") return Array.isArray(update.entries) ? { sessionUpdate: tag, entries: update.entries } : undefined;
   if (tag !== "tool_call" && tag !== "tool_call_update") return undefined;
   if (typeof update.toolCallId !== "string") return undefined;
   const kinds: readonly string[] = ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];

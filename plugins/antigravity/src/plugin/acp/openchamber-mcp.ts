@@ -26,6 +26,8 @@ export function openchamberServers(env: Readonly<Record<string, string | undefin
     OPENCHAMBER_AGENT_TOOL_URL: url,
     OPENCHAMBER_AGENT_TOOL_TOKEN: token,
     OPENCHAMBER_SESSION_ID: sessionID,
+    OPENCHAMBER_ANTIGRAVITY_LINK_URL: env.OPENCHAMBER_ANTIGRAVITY_LINK_URL,
+    OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: env.OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN,
     ELECTRON_RUN_AS_NODE: electron ? "1" : undefined,
     SystemRoot: env.SystemRoot,
   };

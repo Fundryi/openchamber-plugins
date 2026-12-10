@@ -2,6 +2,7 @@ import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3Finish
 import { isAbsolute, relative, sep } from "node:path";
 import { PROVIDER_ID, resolveSlug } from "./catalog.js";
 import type { ModelGroup } from "./catalog.js";
+import { NothingToSend } from "./fork/runtime-input.js";
 import { toolNameForKind } from "./tool-name.js";
 import { TurnDeclined } from "./types.js";
 import type { AgentUpdate, SessionLayer, SubmittedInput, ToolCallReport, TurnResult } from "./types.js";
@@ -36,7 +37,9 @@ export interface Dependencies {
   /** The submitted input offered for this session under this token; undefined when missing, unknown, taken, or offered for another session. */
   readonly takeInput: (token: string | undefined, sessionID: string) => SubmittedInput | undefined;
   /** Awaited just before this request's messages are handed to the agent. A rejection stops the turn before anything is sent. */
-  readonly beforeSend: (sessionID: string, messageIDs: readonly string[]) => Promise<void>;
+  readonly beforeSend: (sessionID: string, messageIDs: readonly string[], conversationID?: string) => Promise<void>;
+  readonly afterSend?: (messageIDs: readonly string[]) => void;
+  readonly renderer?: (turn: { readonly sessionID: string; readonly agent: string; readonly directory?: string }) => Renderer;
 }
 
 export function hasEarlierTurns(options: LanguageModelV3CallOptions): boolean {
@@ -329,7 +332,7 @@ export function createLanguageModel(modelID: string, dependencies: Dependencies)
       const resolved = resolveSlug(dependencies.groups(), modelID, { ...(slug === undefined ? {} : { slug }), ...(effort === undefined ? {} : { effort }) }) ?? slug ?? modelID;
       const abort = new AbortController();
       const signal = options.abortSignal ? AbortSignal.any([abort.signal, options.abortSignal]) : abort.signal;
-      const renderer = createRenderer(dependencies.directory);
+      const renderer = dependencies.renderer?.({ sessionID, agent, ...(dependencies.directory === undefined ? {} : { directory: dependencies.directory }) }) ?? createRenderer(dependencies.directory);
       let cancelled = false;
       let ended = false;
       const stream = new ReadableStream<LanguageModelV3StreamPart>({
@@ -355,7 +358,8 @@ export function createLanguageModel(modelID: string, dependencies: Dependencies)
           };
           const request = { sessionID, agent, slug: resolved, prompt: input.parts };
           void Promise.resolve().then(() => dependencies.run(request, {
-            beforePrompt: () => dependencies.beforeSend(sessionID, input.messageIDs),
+            beforePrompt: (conversationID) => dependencies.beforeSend(sessionID, input.messageIDs, conversationID),
+            onDispatched: () => dependencies.afterSend?.(input.messageIDs),
             onConversation(state) {
               if (!cancelled && !ended && state === "fresh" && hasEarlierTurns(options)) {
                 try {
@@ -382,6 +386,9 @@ export function createLanguageModel(modelID: string, dependencies: Dependencies)
               if (error instanceof TurnDeclined) {
                 emit([{ type: "text-start", id: "declined-notice" }, { type: "text-delta", id: "declined-notice", delta: DECLINED_NOTICE }, { type: "text-end", id: "declined-notice" }]);
                 finish({ stopReason: "permission_declined", usage: undefined, contextTokens: dependencies.carriedContextTokens?.(sessionID) });
+              } else if (error instanceof NothingToSend) {
+                emit([{ type: "text-start", id: "no-input-notice" }, { type: "text-delta", id: "no-input-notice", delta: NO_INPUT_NOTICE }, { type: "text-end", id: "no-input-notice" }]);
+                finish({ stopReason: "no_user_input", usage: undefined, contextTokens: dependencies.carriedContextTokens?.(sessionID) });
               } else {
                 fail(error);
               }

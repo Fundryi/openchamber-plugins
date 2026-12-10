@@ -363,7 +363,7 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
         conversation.model = request.slug;
       }
       if (controller.signal.aborted) throw turn.stopped?.error ?? abortError();
-      await observer.beforePrompt();
+      await observer.beforePrompt(conversation.sessionId);
       if (controller.signal.aborted) throw turn.stopped?.error ?? abortError();
       let parts = request.prompt;
       let result: TurnResult | undefined;
@@ -377,6 +377,7 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
             if (conversation.active === turn && !controller.signal.aborted) observer.onUpdate(update);
           },
         });
+        observer.onDispatched?.();
         const current = await waitForPrompt(prompt, conversation, turn);
         await drainPermissions(turn.tasks);
         if (turn.stopped) throw turn.stopped.error;

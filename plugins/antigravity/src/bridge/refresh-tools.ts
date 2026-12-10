@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 
 interface AgentTool {
@@ -29,6 +30,7 @@ const tools = added.map((tool) => {
   return { name: tool.name, description: tool.description, inputSchema: tool.input, action, aliases, booleans: booleans ? JSON.parse(booleans) as string[] : [] };
 });
 if (tools.length === 0) throw new Error("No tools found");
-await writeFile(new URL("./tools.json", import.meta.url), `${JSON.stringify(tools, null, 2)}\n`);
+const home = homedir();
+await writeFile(new URL("./tools.json", import.meta.url), `${JSON.stringify(tools, (_key, value: unknown) => typeof value === "string" ? value.split(home).join("~") : value, 2)}\n`);
 console.log(tools.map((tool) => tool.name).join("\n"));
 process.exit(0);

@@ -16,11 +16,19 @@ interface ToolEntry {
 type Args = Record<string, unknown>;
 type Envelope = { schemaVersion: 1; ok: boolean; action: string; data?: unknown; error?: unknown };
 
-const tools = catalog as readonly ToolEntry[];
+const tools = (catalog as readonly ToolEntry[]).filter((tool) => tool.name !== "openchamber_render");
 const PROTOCOL_VERSION = "2025-06-18";
 const url = process.env.OPENCHAMBER_AGENT_TOOL_URL;
 const token = process.env.OPENCHAMBER_AGENT_TOOL_TOKEN;
 const sessionID = process.env.OPENCHAMBER_SESSION_ID;
+const linkUrl = process.env.OPENCHAMBER_ANTIGRAVITY_LINK_URL;
+const linkToken = process.env.OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN;
+const linked = Boolean(linkUrl && linkToken);
+const LINK_TIMEOUT_MS = 5_000;
+const DEFAULT_HIDDEN = ["openchamber_report", "openchamber_workflow_answer"];
+const CARD_DEADLINE_MS = 170_000;
+const PAGES_REFUSED = "Pages from openchamber_render cannot be shown in an Antigravity chat. To ask the user, end your reply with a UI block (Choice and Input fields, or a Card per decision with a Button per option); the answer arrives as your next message. For an HTML mockup, write it to a file in the project and call the openchamber tool with action file.open.";
+const CARD_TIMEOUT = "The user has not filled the card yet. Ask in text whether to show it again.";
 const running = new Map<string | number, AbortController>();
 
 const isRecord = (value: unknown): value is Args => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -62,18 +70,18 @@ function prepare(tool: ToolEntry, input: unknown): { args: Args } | { error: Env
   if (badParameters || conflicting) {
     return { error: failure(args.action, { message: badParameters ? "parameters must be an object." : "parameters.action conflicts with action. Put action beside parameters once.", kind: "usage" }) };
   }
-  if (args.action === "secret.run") {
+  if (args.action === "secret.run" && (!linkUrl || !linkToken)) {
     return { error: failure(args.action, { message: "This agent cannot ask the user to approve a command, so secret.run is unavailable; use secret.request", kind: "runtime" }) };
   }
   return { args };
 }
 
-function post(body: string, signal: AbortSignal): Promise<{ status: number; text: string }> {
+function post(address: string, bearer: string | undefined, body: string, signal: AbortSignal): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
-    const target = new URL(url ?? "");
+    const target = new URL(address);
     const request = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", "content-length": Buffer.byteLength(body) },
       signal,
     }, (response) => {
       const chunks: Buffer[] = [];
@@ -86,16 +94,57 @@ function post(body: string, signal: AbortSignal): Promise<{ status: number; text
   });
 }
 
+async function ask(route: string, body: object, signal: AbortSignal, timeoutMs: number | undefined = LINK_TIMEOUT_MS): Promise<Args | undefined> {
+  if (!linkUrl || !linkToken) return undefined;
+  try {
+    const bounded = timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+    const response = await post(new URL(route, linkUrl).href, linkToken, JSON.stringify({ sessionID, ...body }), bounded);
+    const parsed = parseJson(response.text);
+    return response.status === 200 && isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function allowedTools(signal: AbortSignal): Promise<readonly ToolEntry[] | undefined> {
+  if (!linked) return tools;
+  const answer = await ask("/tools", { names: tools.map((tool) => tool.name) }, signal);
+  if (!Array.isArray(answer?.tools)) return undefined;
+  const allowed = answer.tools;
+  return tools.filter((tool) => allowed.includes(tool.name));
+}
+
 async function callTool(name: unknown, input: unknown, signal: AbortSignal): Promise<{ text: string; ok: boolean }> {
-  const tool = tools.find((entry) => entry.name === name);
   const result = (envelope: Envelope) => ({ text: JSON.stringify(envelope), ok: envelope.ok });
+  if (name === "openchamber_render") return result(failure("render.page", { message: PAGES_REFUSED, kind: "usage" }));
+  const allowed = await allowedTools(signal);
+  if (!allowed) return result(failure(undefined, { message: "OpenChamber's tool list is unavailable right now, so nothing ran. Try again.", kind: "runtime" }));
+  const tool = allowed.find((entry) => entry.name === name);
   if (!tool) return result(failure(undefined, { message: `Unknown tool ${String(name)}`, kind: "usage" }));
   const prepared = prepare(tool, input);
   if ("error" in prepared) return result(prepared.error);
   const { args } = prepared;
   if (!url || !token || !sessionID) return result(failure(args.action, { message: "OpenChamber managed tool connection is unavailable" }));
+  if (args.action === "render.page") return result(failure(args.action, { message: PAGES_REFUSED, kind: "usage" }));
+  const card = args.action === "secret.request" || args.action === "secret.run" || (args.action === "secret.forget" && (args.saved === true || args.saved === "true"));
+  const deadline = card ? AbortSignal.any([signal, AbortSignal.timeout(CARD_DEADLINE_MS)]) : signal;
+  const timedOut = () => card && deadline.aborted && !signal.aborted;
+  const secret = args.action === "secret.run";
+  const begun = await ask("/begin", { tool: tool.name, arguments: input, card, ...(secret ? { command: { program: args.program, args: args.args } } : {}) }, deadline, card ? undefined : LINK_TIMEOUT_MS);
+  if (secret && timedOut()) return result(failure(args.action, { message: "The user has not answered the approval prompt yet. Ask in text whether to ask again.", kind: "runtime" }));
+  if (typeof begun?.denied === "string") return result(failure(args.action, { message: begun.denied, kind: "permission" }));
+  const claimed = typeof begun?.callID === "string" ? begun.callID : undefined;
+  if (card && claimed === undefined) return result(failure(args.action, { message: "Could not attach the card to this chat; try again.", kind: "runtime" }));
+  let outcome = await postCall(tool, args, claimed ?? `antigravity-${randomUUID()}`, deadline);
+  if (timedOut()) outcome = result(failure(args.action, { message: CARD_TIMEOUT, kind: "runtime" }));
+  if (claimed !== undefined) await ask("/end", { callID: claimed, ...outcome }, card ? deadline : signal);
+  return outcome;
+}
+
+async function postCall(tool: ToolEntry, args: Args, callID: string, signal: AbortSignal): Promise<{ text: string; ok: boolean }> {
+  const result = (envelope: Envelope) => ({ text: JSON.stringify(envelope), ok: envelope.ok });
   try {
-    const response = await post(JSON.stringify({ input: args, sessionID, callID: `antigravity-${randomUUID()}`, tool: tool.name }), signal);
+    const response = await post(url ?? "", token, JSON.stringify({ input: args, sessionID, callID, tool: tool.name }), signal);
     const parsed = parseJson(response.text);
     if (isRecord(parsed) && parsed.schemaVersion === 1 && typeof parsed.ok === "boolean" && typeof parsed.action === "string") return { text: response.text, ok: parsed.ok };
     return result(failure(args.action, {
@@ -120,7 +169,7 @@ async function handle(message: Args): Promise<void> {
     return reply({ protocolVersion: requested, capabilities: { tools: {} }, serverInfo: { name: "openchamber", version: "1.0.0" } });
   }
   if (method === "ping") return reply({});
-  if (method === "tools/list") return reply({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+  if (method === "tools/list") return reply({ tools: ((await allowedTools(new AbortController().signal)) ?? tools.filter((tool) => !DEFAULT_HIDDEN.includes(tool.name))).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
   if (method === "tools/call" && isRecord(params) && (typeof id === "string" || typeof id === "number")) {
     const controller = new AbortController();
     running.set(id, controller);

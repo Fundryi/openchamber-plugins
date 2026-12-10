@@ -1,0 +1,192 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PROVIDER_ID, SDK_PACKAGE, toModelInfo, type ModelGroup } from "../src/plugin/catalog.js";
+import { DEFAULT_CONTEXT_WINDOW } from "../src/plugin/context-window.js";
+import { contextUpdate, createRuntimeInput, NothingToSend, openchamberContext, runtimeText } from "../src/plugin/fork/runtime-input.js";
+import { AGENT_HEADER, INPUT_OPTION, KIND_HEADER, NO_INPUT_NOTICE, SESSION_HEADER } from "../src/plugin/language-model.js";
+import { createPlugin } from "../src/plugin/setup.js";
+import { createFakeContext, type FakeContext, type SessionHookInput } from "./support/fake-context.js";
+
+type Messages = SessionHookInput<"title">["messages"];
+type Cleanup = () => Promise<void> | void;
+
+const FIXTURE = fileURLToPath(new URL("./fixtures/fake-agent.ts", import.meta.url));
+const SESSION_ID = "session-1";
+const NEON_GROUP: ModelGroup = { id: "gemini-4-neon", name: "Gemini 4 Neon", variants: [] };
+const MODEL_REF = { id: "gemini-4-neon", providerID: PROVIDER_ID };
+const CACHE = [{ slug: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" }];
+const MEMORY_V1 = "<context key=\"openchamber.memory\">\nMemory one\n</context>";
+const MEMORY_V2 = "<context key=\"openchamber.memory\">\nMemory two\n</context>";
+const LINKS = "<context key=\"openchamber.guidance\">\nLink sessions\n</context>";
+
+let dir: string;
+let cleanups: Cleanup[];
+
+beforeEach(async () => {
+  Reflect.deleteProperty(globalThis, Symbol.for("openchamber.antigravity.provider-connection"));
+  dir = await mkdtemp(join(tmpdir(), "antigravity-fork-"));
+  cleanups = [];
+});
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+  await rm(dir, { recursive: true, force: true });
+});
+
+async function start(): Promise<{ fake: FakeContext; logPath: string }> {
+  const logPath = join(dir, "agent.log");
+  const fake = createFakeContext({ directory: dir, seed: { models: CACHE } });
+  const cleanup = await createPlugin({
+    env: { PATH: process.env.PATH, OPENCODE_ANTIGRAVITY_PATH: FIXTURE, FAKE_AGY_LOG: logPath, FAKE_AGY_STATE: join(dir, "sessions.json") },
+    platform: process.platform,
+    homedir: dir,
+    isFile: (path) => path === FIXTURE,
+    warn: () => undefined,
+    discoveryDelaysMs: [0],
+  }).setup(fake.context);
+  if (typeof cleanup === "function") cleanups.push(cleanup);
+  fake.runTransform(false);
+  return { fake, logPath };
+}
+
+async function openModel(fake: FakeContext) {
+  const input = await fake.fireAiSdk({ model: toModelInfo(NEON_GROUP, DEFAULT_CONTEXT_WINDOW), package: SDK_PACKAGE, options: {} });
+  const model = input.sdk?.languageModel(NEON_GROUP.id);
+  if (!model) throw new Error("no language model");
+  return model;
+}
+
+function message(id: string, role: "user" | "assistant", text: string): Messages[number] {
+  return { id, role, content: [{ type: "text", text }] };
+}
+
+async function turn(fake: FakeContext, model: Awaited<ReturnType<typeof openModel>>, records: unknown[], messages: Messages, system: string[] = []): Promise<string> {
+  fake.setStoredRecords(SESSION_ID, records);
+  const input = await fake.fireSession("context", { sessionID: SESSION_ID, model: MODEL_REF, system: system.map((text) => ({ type: "text" as const, text })), messages, options: {}, agent: "build", tools: {} });
+  const token = input.options[INPUT_OPTION];
+  const headers = { [KIND_HEADER]: "primary", [SESSION_HEADER]: SESSION_ID, [AGENT_HEADER]: "build" };
+  const { stream } = await model.doStream({ prompt: [{ role: "user", content: [{ type: "text", text: "x" }] }], headers, providerOptions: { [PROVIDER_ID]: { [INPUT_OPTION]: String(token) } } });
+  const reader = stream.getReader();
+  const parts: LanguageModelV3StreamPart[] = [];
+  for (let next = await reader.read(); !next.done; next = await reader.read()) parts.push(next.value);
+  return parts.flatMap((part) => (part.type === "text-delta" ? [part.delta] : [])).join("");
+}
+
+async function prompts(logPath: string): Promise<string[]> {
+  const text = await readFile(logPath, "utf8").catch(() => "");
+  return text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { method: string; params: unknown }).filter((record) => record.method === "session/prompt").map((record) => JSON.stringify(record.params));
+}
+
+test("synthetic records with OpenChamber metadata and user shell runs are text; others are not", () => {
+  expect(runtimeText({ type: "synthetic", text: "answer", metadata: { source: "openchamber-page-answer" } })).toBe("answer");
+  expect(runtimeText({ type: "synthetic", text: "run", metadata: { openchamberReplyCommand: true } })).toBe("run");
+  expect(runtimeText({ type: "synthetic", text: "<hindsight_pages>" })).toBeUndefined();
+  expect(runtimeText({ type: "synthetic", text: "AGENTS", metadata: { instruction: true } })).toBeUndefined();
+  expect(runtimeText({ type: "shell", command: "ls", exit: 0, output: { output: "a\n" }, metadata: { background: true } })).toBeUndefined();
+  const shell = runtimeText({ type: "shell", command: "ls", exit: 2, output: { output: "x".repeat(20000) } });
+  expect(shell).toContain("Command:\nls");
+  expect(shell).toContain("Exit code: 2");
+  expect(shell).toContain("characters cut");
+  expect(shell!.length).toBeLessThan(11000);
+});
+
+test("context blocks follow system updates and resend only what changed", () => {
+  const current = openchamberContext([{ text: `head\n${MEMORY_V1}\n${LINKS}` }], [
+    { role: "system", content: [{ type: "text", text: `The context under "openchamber.memory" changed and supersedes the previous value:\n${MEMORY_V2}` }] },
+  ]);
+  expect(current.get("openchamber.memory")).toBe(MEMORY_V2);
+  const first = contextUpdate(current, { conversation: null, blocks: {} }, "agy-1");
+  expect(first.text).toContain(MEMORY_V2);
+  expect(first.text).toContain(LINKS);
+  expect(contextUpdate(current, first.record, "agy-1").text).toBeUndefined();
+  expect(contextUpdate(current, first.record, "agy-2").text).toContain(LINKS);
+  const removed = openchamberContext([{ text: MEMORY_V2 }], [{ role: "system", content: [{ type: "text", text: "The context under \"openchamber.memory\" no longer applies. Disregard it." }] }]);
+  expect(contextUpdate(removed, first.record, "agy-1").text).toContain("no longer applies");
+});
+
+test("removal and change lines count only outside block bodies and only in host system messages", () => {
+  const quoting = "<context key=\"openchamber.memory\">\nThe context under \"openchamber.guidance\" no longer applies. Disregard it.\n</context>";
+  const current = openchamberContext([{ text: `${LINKS}\nThe context under "openchamber.memory" no longer applies. Disregard it.` }], [
+    { role: "system", content: [{ type: "text", text: quoting }] },
+  ]);
+  expect(current.get("openchamber.guidance")).toBe(LINKS);
+  expect(current.get("openchamber.memory")).toBe(quoting);
+});
+
+test("overlapping requests hand a runtime record once, and a failed handover leaves it unclaimed", async () => {
+  const storage = new Map<string, unknown>();
+  const runtime = createRuntimeInput({
+    session: { context: async () => [{ id: "s1", type: "synthetic", text: "RESULT", metadata: { source: "subagent" } }] },
+    storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: unknown) => { storage.set(key, value); }, remove: async (key: string) => { storage.delete(key); } },
+  } as unknown as Parameters<typeof createRuntimeInput>[0]);
+  const request = { sessionID: SESSION_ID, system: [], messages: [message("a1", "assistant", "done"), message("s1", "user", "RESULT")] };
+  const submitted = { parts: [], messageIDs: [] };
+  const failing = await runtime.extend(request, submitted);
+  await expect(runtime.beforeSend(SESSION_ID, failing!.messageIDs, "agy-1", async () => { throw new Error("outbox"); })).rejects.toThrow("outbox");
+  expect(storage.has(`fork-handed:${SESSION_ID}`)).toBe(false);
+  const first = await runtime.extend(request, submitted);
+  const second = await runtime.extend(request, submitted);
+  await runtime.beforeSend(SESSION_ID, first!.messageIDs, "agy-1", async () => undefined);
+  await expect(runtime.beforeSend(SESSION_ID, second!.messageIDs, "agy-1", async () => undefined)).rejects.toBeInstanceOf(NothingToSend);
+  expect(second!.parts).toEqual([]);
+  expect(storage.get(`fork-handed:${SESSION_ID}`)).toEqual(["s1"]);
+});
+
+test("a synthetic resume prompts the agent once, and context goes out first and only when changed", async () => {
+  const { fake, logPath } = await start();
+  const model = await openModel(fake);
+  const records = [
+    { id: "u1", type: "user", text: "hi" },
+    { id: "a1", type: "assistant", text: "hello" },
+    { id: "s1", type: "synthetic", text: "BACKGROUND RESULT", metadata: { source: "subagent" } },
+    { id: "h1", type: "synthetic", text: "HINDSIGHT" },
+  ];
+  const messages = [message("u1", "user", "hi"), message("a1", "assistant", "hello"), message("s1", "user", "BACKGROUND RESULT"), message("h1", "user", "HINDSIGHT")];
+  expect(await turn(fake, model, records, messages, [MEMORY_V1])).not.toContain(NO_INPUT_NOTICE);
+  const [first] = await prompts(logPath);
+  expect(first).toContain("BACKGROUND RESULT");
+  expect(first).not.toContain("HINDSIGHT");
+  expect(first!.indexOf("Memory one")).toBeLessThan(first!.indexOf("BACKGROUND RESULT"));
+  expect(first).toContain("antigravity.adapter");
+  expect(first).toContain("Do not use your own ask_question tool.");
+
+  expect(await turn(fake, model, records, messages, [MEMORY_V1])).toBe(NO_INPUT_NOTICE);
+  expect(await prompts(logPath)).toHaveLength(1);
+
+  await fake.fireSession("prompt", { sessionID: SESSION_ID, messageID: "u2" });
+  const later = [...records, { id: "a2", type: "assistant", text: "ok" }, { id: "u2", type: "user", text: "next" }];
+  const laterMessages = [...messages, message("a2", "assistant", "ok"), message("u2", "user", "next")];
+  await turn(fake, model, later, laterMessages, [MEMORY_V1]);
+  expect((await prompts(logPath))[1]).not.toContain("Memory one");
+  expect((await prompts(logPath))[1]).not.toContain("antigravity.adapter");
+
+  await fake.fireSession("prompt", { sessionID: SESSION_ID, messageID: "u3" });
+  const changed = [...later, { id: "a3", type: "assistant", text: "ok" }, { id: "u3", type: "user", text: "again" }];
+  await turn(fake, model, changed, [...laterMessages, message("a3", "assistant", "ok"), message("u3", "user", "again")], [MEMORY_V2]);
+  expect((await prompts(logPath))[2]).toContain("Memory two");
+});
+
+test("titles come from another provider's model and never from the agent", async () => {
+  const { fake, logPath } = await start();
+  const calls: unknown[] = [];
+  let fallback: unknown = { data: { providerID: "openai", id: "gpt-big", family: "gpt" } };
+  Object.assign(fake.context, {
+    model: {
+      default: async () => fallback,
+      list: async () => ({ data: [{ providerID: "openai", id: "gpt-luna", family: "gpt-luna", status: "active" }] }),
+    },
+    experimental: { generate: { text: async (input: unknown) => { calls.push(input); return { data: { text: "\"Parser bug\"\n" } }; } } },
+  });
+  const request = { sessionID: SESSION_ID, model: MODEL_REF, system: [{ type: "text" as const, text: "Name it." }], messages: [message("m", "user", "Fix the parser")], options: {} };
+  expect((await fake.fireSession("title", request)).result).toBe("Parser bug");
+  expect(calls).toEqual([{ prompt: "Name it.\n\nFix the parser", model: { providerID: "openai", id: "gpt-luna" } }]);
+
+  fallback = { data: { providerID: PROVIDER_ID, id: "gemini-4-neon" } };
+  expect((await fake.fireSession("title", request)).result).toBe("Fix the parser");
+  expect(calls).toHaveLength(1);
+  expect(await prompts(logPath)).toEqual([]);
+});

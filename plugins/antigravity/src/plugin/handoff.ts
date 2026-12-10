@@ -1,3 +1,4 @@
+import { isForkRow } from "./fork/names.js";
 import type { Message } from "./host.js";
 
 type Part = Message["content"][number];
@@ -36,7 +37,7 @@ function resultText(result: unknown): string {
 
 function isTool(part: Part): boolean {
   return part != null && part.providerExecuted === true && typeof part.name === "string"
-    && part.name.startsWith("antigravity_") && (part.type === "tool-call" || part.type === "tool-result");
+    && (part.name.startsWith("antigravity_") || isForkRow(part.name, part.providerExecuted)) && (part.type === "tool-call" || part.type === "tool-result");
 }
 
 function textPart(result: Part, call?: Part): Part {

@@ -110,7 +110,8 @@ export interface TurnObserver {
    * Awaited once, after the model is set and immediately before the prompt is handed to the agent.
    * A rejection stops the turn: the prompt is not sent and `run` rejects with that same error.
    */
-  beforePrompt(): Promise<void>;
+  beforePrompt(conversationID?: string): Promise<void>;
+  onDispatched?(): void;
 }
 export interface SessionLayer {
   listModels(): Promise<readonly AgentModel[]>;
