@@ -6,6 +6,7 @@ import { Readable, Writable } from "node:stream";
 import { AgentFailure, type AgentConnection, type AgentSession, type AgentUpdate, type PromptPart, type ToolCallContent, type ToolCallReport } from "../types.js";
 import { childEnvironment } from "./child-env.js";
 import { isExecutablePathAbsolute } from "./binary.js";
+import { openchamberServers } from "./openchamber-mcp.js";
 import { classifyFailure, EXITED_HINT, NOT_FOUND_HINT, UNRESPONSIVE_HINT } from "./failure.js";
 import { processSpawnOptions, terminateTree } from "./process-tree.js";
 
@@ -252,11 +253,11 @@ async function connectChild(child: ChildProcessWithoutNullStreams, options: Star
   const images = initialized.agentCapabilities?.promptCapabilities?.image === true;
   return {
     closed,
-    newSession: async (cwd) => {
-      const result = await call(agent.request("session/new", { cwd, mcpServers: [] }));
+    newSession: async (cwd, ownerSessionID) => {
+      const result = await call(agent.request("session/new", { cwd, mcpServers: openchamberServers(options.env, ownerSessionID) }));
       return sessionOf(result.sessionId, result);
     },
-    resumeSession: async (sessionId, cwd) => sessionOf(sessionId, await call(agent.request("session/resume", { sessionId, cwd, mcpServers: [] }))),
+    resumeSession: async (sessionId, cwd, ownerSessionID) => sessionOf(sessionId, await call(agent.request("session/resume", { sessionId, cwd, mcpServers: openchamberServers(options.env, ownerSessionID) }))),
     setModel: async (sessionId, modelId) => { await call(agent.request("session/set_model", { sessionId, modelId })); },
     closeSession: async (sessionId) => {
       listeners.delete(sessionId);

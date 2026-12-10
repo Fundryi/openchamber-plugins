@@ -256,7 +256,7 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
     let state: ConversationState = "fresh";
     if (saved) {
       try {
-        session = await control(connection, () => connection.resumeSession(saved, options.directory));
+        session = await control(connection, () => connection.resumeSession(saved, options.directory, sessionID));
         state = "resumed";
       } catch (error) {
         if (isUnresponsive(error)) throw error;
@@ -265,7 +265,7 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
       }
     }
     if (!session) {
-      session = await control(connection, () => connection.newSession(options.directory));
+      session = await control(connection, () => connection.newSession(options.directory, sessionID));
       if (!valid(sessionID, generation) || connecting !== connectionPromise) {
         void closeSession(connection, session.sessionId).catch(() => {});
         throw abortError();

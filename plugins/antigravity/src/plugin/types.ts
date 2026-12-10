@@ -66,8 +66,8 @@ export class AgentFailure extends Error {
  */
 export interface AgentConnection {
   readonly closed: Promise<void>;
-  newSession(cwd: string): Promise<AgentSession>;
-  resumeSession(sessionId: string, cwd: string): Promise<AgentSession>;
+  newSession(cwd: string, ownerSessionID?: string): Promise<AgentSession>;
+  resumeSession(sessionId: string, cwd: string, ownerSessionID?: string): Promise<AgentSession>;
   setModel(sessionId: string, modelId: string): Promise<void>;
   closeSession(sessionId: string): Promise<void>;
   prompt(input: { sessionId: string; parts: readonly PromptPart[]; onUpdate: (update: AgentUpdate) => void; signal: AbortSignal }): Promise<TurnResult>;

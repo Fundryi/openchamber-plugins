@@ -119,6 +119,8 @@ test('release validation rejects a missing plugin entry', async () => {
     await mkdir(resolve(root, 'dist/plugin'), { recursive: true });
     await writeFile(resolve(root, 'dist/plugin/index.js'), '');
     await writeFile(resolve(root, 'dist/plugin/package.json'), '');
+    await expect(validateAntigravityTree(root)).rejects.toThrow('dist/plugin/openchamber-bridge.js');
+    await writeFile(resolve(root, 'dist/plugin/openchamber-bridge.js'), '');
     await expect(validateAntigravityTree(root)).rejects.toThrow('dist/status/long-running.html');
     await mkdir(resolve(root, 'dist/status'), { recursive: true });
     await writeFile(resolve(root, 'dist/status/long-running.html'), '');
@@ -138,7 +140,7 @@ test('release validation rejects unsafe status scripts and maps', async () => {
     for (const [file, text] of Object.entries({
       'package.json': manifest, 'dist/manifests/package.json': manifest,
       'README.md': '', 'LICENSE': '', 'THIRD_PARTY_NOTICES.md': '',
-      'dist/plugin/index.js': '', 'dist/plugin/package.json': '{ "type": "module" }\n',
+      'dist/plugin/index.js': '', 'dist/plugin/openchamber-bridge.js': '', 'dist/plugin/package.json': '{ "type": "module" }\n',
       'dist/status/long-running.html': '', 'dist/status/main.js': 'require("node:fs")',
       'assets/antigravity.svg': '<svg/>',
     })) await writeFile(resolve(root, file), text);

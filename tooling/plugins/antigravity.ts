@@ -116,7 +116,7 @@ const validateFiles = async (directory: string): Promise<void> => {
 };
 
 export const validateAntigravityTree = async (root: string): Promise<void> => {
-  for (const file of ['package.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/manifests/package.json', 'dist/plugin/index.js', 'dist/plugin/package.json', 'dist/status/long-running.html', 'dist/status/main.js', 'assets/antigravity.svg']) {
+  for (const file of ['package.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/manifests/package.json', 'dist/plugin/index.js', 'dist/plugin/openchamber-bridge.js', 'dist/plugin/package.json', 'dist/status/long-running.html', 'dist/status/main.js', 'assets/antigravity.svg']) {
     if (!existsSync(resolve(root, file))) throw new Error(`Missing release asset: ${file}`);
   }
   const manifest = await Bun.file(resolve(root, 'package.json')).json();
@@ -128,6 +128,7 @@ export const validateAntigravityTree = async (root: string): Promise<void> => {
   const size = (await stat(resolve(root, 'assets/antigravity.svg'))).size;
   if (!size || size > logoLimit) throw new Error('Invalid provider logo size');
   assertAntigravityImports(await Bun.file(resolve(root, 'dist/plugin/index.js')).text());
+  assertAntigravityImports(await Bun.file(resolve(root, 'dist/plugin/openchamber-bridge.js')).text());
   assertAntigravityBrowserBundle(await Bun.file(resolve(root, 'dist/status/main.js')).text());
   await validateFiles(root);
 };
@@ -142,6 +143,12 @@ export async function buildAntigravity(): Promise<void> {
   if (!result.success) throw new Error(`Antigravity bundling failed: ${result.logs.join('\n')}`);
   assertAntigravityImports(await Bun.file(resolve(output, 'plugin/index.js')).text());
   await Bun.write(resolve(output, 'plugin/package.json'), '{ "type": "module" }\n');
+  const bridge = await Bun.build({
+    entrypoints: [resolve(plugin, 'src/bridge/main.ts')], outdir: resolve(output, 'plugin'),
+    naming: 'openchamber-bridge.js', format: 'esm', target: 'node', minify: false, splitting: false,
+  });
+  if (!bridge.success) throw new Error(`Antigravity bridge bundling failed: ${bridge.logs.join('\n')}`);
+  assertAntigravityImports(await Bun.file(resolve(output, 'plugin/openchamber-bridge.js')).text());
   const status = await Bun.build({
     entrypoints: [resolve(plugin, 'src/status/main.ts')], outdir: resolve(output, 'status'),
     naming: 'main.js', format: 'iife', target: 'browser', minify: true, splitting: false, sourcemap: 'none',
