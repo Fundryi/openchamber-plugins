@@ -10063,6 +10063,50 @@ function childEnvironment(env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !/^(OPENCODE_|OPENCHAMBER_)/i.test(name)));
 }
 
+// plugins/antigravity/src/plugin/acp/openchamber-mcp.ts
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+var BRIDGE_FILE = "openchamber-bridge.js";
+var defaultRuntime = () => ({
+  execPath: process.execPath,
+  versions: process.versions,
+  bridgePath: join(dirname(fileURLToPath(import.meta.url)), BRIDGE_FILE)
+});
+function openchamberServers(env, sessionID, runtime = defaultRuntime()) {
+  const url = env.OPENCHAMBER_AGENT_TOOL_URL;
+  const token = env.OPENCHAMBER_AGENT_TOOL_TOKEN;
+  if (!url || !token || !sessionID)
+    return [];
+  const electron = runtime.versions.electron !== undefined;
+  const command = electron || runtime.versions.bun === undefined ? runtime.execPath : "node";
+  const values = {
+    OPENCHAMBER_AGENT_TOOL_URL: url,
+    OPENCHAMBER_AGENT_TOOL_TOKEN: token,
+    OPENCHAMBER_SESSION_ID: sessionID,
+    OPENCHAMBER_ANTIGRAVITY_LINK_URL: env.OPENCHAMBER_ANTIGRAVITY_LINK_URL,
+    OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: env.OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN,
+    ELECTRON_RUN_AS_NODE: electron ? "1" : undefined,
+    SystemRoot: env.SystemRoot
+  };
+  const entries = Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }]);
+  return [{ name: "openchamber", command, args: [runtime.bridgePath], env: entries }];
+}
+
+// plugins/antigravity/src/plugin/fork/names.ts
+var OPENCHAMBER_SERVER = "openchamber";
+var SERVER_NAME = /^openchamber(?:_[0-9a-f]+)?$/i;
+function isOpenChamberServer(name) {
+  return typeof name === "string" && SERVER_NAME.test(name);
+}
+var TODO_TOOL = "todowrite";
+var PLAN_CALL_ID = "antigravity-plan";
+function isForkRow(name) {
+  return name === TODO_TOOL || name === OPENCHAMBER_SERVER || name.startsWith(`${OPENCHAMBER_SERVER}_`);
+}
+function planUpdate(entries) {
+  return { kind: "tool-call", call: { toolCallId: PLAN_CALL_ID, name: "plan", rawInput: { entries } } };
+}
+
 // plugins/antigravity/src/plugin/acp/failure.ts
 var NOT_FOUND_HINT = "Antigravity CLI (agy) not found. Install it and restart OpenChamber. If agy is installed elsewhere, set OPENCODE_ANTIGRAVITY_PATH to its full path.";
 var EXITED_HINT = "The Antigravity CLI exited before it answered. Run agy in a terminal to see why.";
@@ -10238,6 +10282,8 @@ function toUpdate(update) {
   if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
     return { kind: update.sessionUpdate === "tool_call" ? "tool-call" : "tool-call-update", call: toolReport(update) };
   }
+  if (update.sessionUpdate === "plan")
+    return planUpdate(update.entries);
   return;
 }
 function toContent(part, images) {
@@ -10282,6 +10328,8 @@ function normalizeUpdate(value) {
       return;
     return { sessionUpdate: tag, used: update.used, size: update.size };
   }
+  if (tag === "plan")
+    return Array.isArray(update.entries) ? { sessionUpdate: tag, entries: update.entries } : undefined;
   if (tag !== "tool_call" && tag !== "tool_call_update")
     return;
   if (typeof update.toolCallId !== "string")
@@ -10445,11 +10493,11 @@ async function connectChild(child, options, exited) {
   const images = initialized.agentCapabilities?.promptCapabilities?.image === true;
   return {
     closed,
-    newSession: async (cwd) => {
-      const result = await call(agent.request("session/new", { cwd, mcpServers: [] }));
+    newSession: async (cwd, ownerSessionID) => {
+      const result = await call(agent.request("session/new", { cwd, mcpServers: openchamberServers(options.env, ownerSessionID) }));
       return sessionOf(result.sessionId, result);
     },
-    resumeSession: async (sessionId, cwd) => sessionOf(sessionId, await call(agent.request("session/resume", { sessionId, cwd, mcpServers: [] }))),
+    resumeSession: async (sessionId, cwd, ownerSessionID) => sessionOf(sessionId, await call(agent.request("session/resume", { sessionId, cwd, mcpServers: openchamberServers(options.env, ownerSessionID) }))),
     setModel: async (sessionId, modelId) => {
       await call(agent.request("session/set_model", { sessionId, modelId }));
     },
@@ -13723,7 +13771,7 @@ function createSessionLayer(options, timing = {}) {
     let state = "fresh";
     if (saved) {
       try {
-        session = await control(connection, () => connection.resumeSession(saved, options.directory));
+        session = await control(connection, () => connection.resumeSession(saved, options.directory, sessionID));
         state = "resumed";
       } catch (error) {
         if (isUnresponsive(error))
@@ -13733,7 +13781,7 @@ function createSessionLayer(options, timing = {}) {
       }
     }
     if (!session) {
-      session = await control(connection, () => connection.newSession(options.directory));
+      session = await control(connection, () => connection.newSession(options.directory, sessionID));
       if (!valid(sessionID, generation) || connecting !== connectionPromise) {
         closeSession(connection, session.sessionId).catch(() => {});
         throw abortError();
@@ -13858,7 +13906,7 @@ function createSessionLayer(options, timing = {}) {
       }
       if (controller.signal.aborted)
         throw turn.stopped?.error ?? abortError();
-      await observer.beforePrompt();
+      await observer.beforePrompt(conversation.sessionId);
       if (controller.signal.aborted)
         throw turn.stopped?.error ?? abortError();
       let parts = request.prompt;
@@ -13874,6 +13922,7 @@ function createSessionLayer(options, timing = {}) {
               observer.onUpdate(update);
           }
         });
+        observer.onDispatched?.();
         const current = await waitForPrompt(prompt, conversation, turn);
         await drainPermissions(turn.tasks);
         if (turn.stopped)
@@ -14142,108 +14191,492 @@ function createContextTracker() {
   };
 }
 
-// plugins/antigravity/src/plugin/handoff.ts
-function json(value) {
-  try {
-    return JSON.stringify(value) ?? String(value);
-  } catch {
-    try {
-      return String(value);
-    } catch {
-      return "[unserializable]";
+// plugins/antigravity/src/plugin/fork/calls.ts
+import { isDeepStrictEqual } from "node:util";
+var MATCH_BUDGET_MS = 2000;
+var DEFAULT_HIDDEN_TOOLS = ["openchamber_report", "openchamber_workflow_answer"];
+var CODE_MODE_TOOL = "execute";
+var LISTED = /^- (openchamber(?:_[a-z0-9_]+)?) \(\d+ tools?\b/gm;
+var REMOVED = /tool namespaces are no longer available and must not be used: ([^\n]*)/g;
+var SUPERSEDES = "This catalog supersedes the previous Code Mode tool catalog.";
+function toolDescription(tool) {
+  return typeof tool === "object" && tool !== null && "description" in tool && typeof tool.description === "string" ? tool.description : "";
+}
+function requestTexts(request) {
+  const system = (request?.system ?? []).map((part) => part.text ?? "");
+  const messages = (request?.messages ?? []).flatMap((message) => (message.content ?? []).flatMap((part) => part.type === "text" && typeof part.text === "string" ? [part.text] : []));
+  return [...system, ...messages];
+}
+function codeModeNames(texts) {
+  const names = new Set;
+  for (const text of texts) {
+    if (text.includes(SUPERSEDES))
+      names.clear();
+    for (const match of text.matchAll(LISTED))
+      names.add(match[1]);
+    for (const match of text.matchAll(REMOVED))
+      for (const name of match[1].matchAll(/`([^`]+)`/g))
+        names.delete(name[1]);
+  }
+  return names;
+}
+function createCallRegistry() {
+  const pending = new Map;
+  const turns = new Map;
+  const waiters = new Map;
+  const turnOf = (sessionID) => {
+    let turn = turns.get(sessionID);
+    if (!turn)
+      turns.set(sessionID, turn = { agent: undefined, tools: undefined });
+    return turn;
+  };
+  const entry = (sessionID, id) => pending.get(sessionID)?.find((item) => item.id === id);
+  const wake = (sessionID) => {
+    for (const waiter of waiters.get(sessionID) ?? [])
+      waiter();
+  };
+  const take = (sessionID, tool, args, single) => {
+    const matches = pending.get(sessionID)?.filter((item) => !item.claimed && item.tool === tool && isDeepStrictEqual(item.args, args)) ?? [];
+    if (!matches.length)
+      return;
+    if (single && matches.length > 1)
+      return { ambiguous: true };
+    matches[0].claimed = true;
+    return { id: matches[0].id };
+  };
+  return {
+    turn(sessionID, agent) {
+      pending.delete(sessionID);
+      turnOf(sessionID).agent = agent;
+    },
+    noteTools(sessionID, tools, request) {
+      const turn = turnOf(sessionID);
+      turn.tools = tools;
+      turn.request = request;
+    },
+    agent: (sessionID) => turns.get(sessionID)?.agent,
+    allowedTools(sessionID, catalog) {
+      const turn = turns.get(sessionID);
+      const offered = turn?.tools;
+      const defaults = catalog.filter((name) => !DEFAULT_HIDDEN_TOOLS.includes(name));
+      if (offered === undefined)
+        return defaults;
+      const direct = catalog.filter((name) => Object.hasOwn(offered, name));
+      if (!Object.hasOwn(offered, CODE_MODE_TOOL))
+        return direct;
+      const listed = codeModeNames([toolDescription(offered[CODE_MODE_TOOL]), ...requestTexts(turn?.request)]);
+      const inside = listed.size ? catalog.filter((name) => listed.has(name)) : defaults;
+      return catalog.filter((name) => direct.includes(name) || inside.includes(name));
+    },
+    add(sessionID, id, tool, args) {
+      const list = pending.get(sessionID) ?? [];
+      list.push({ id, tool, args, claimed: false });
+      pending.set(sessionID, list);
+      wake(sessionID);
+    },
+    claim(sessionID, tool, args, options = {}) {
+      const { budgetMs = MATCH_BUDGET_MS, single = false, signal } = options;
+      const found = take(sessionID, tool, args, single);
+      if (found !== undefined || budgetMs <= 0)
+        return Promise.resolve(found);
+      return new Promise((resolve) => {
+        const set = waiters.get(sessionID) ?? new Set;
+        waiters.set(sessionID, set);
+        const done = (claim) => {
+          clearTimeout(timer);
+          set.delete(check);
+          signal?.removeEventListener("abort", stop);
+          if (!set.size)
+            waiters.delete(sessionID);
+          resolve(claim);
+        };
+        const check = () => {
+          const claim = take(sessionID, tool, args, single);
+          if (claim !== undefined)
+            done(claim);
+        };
+        const stop = () => done(undefined);
+        const timer = setTimeout(stop, budgetMs);
+        set.add(check);
+        signal?.addEventListener("abort", stop, { once: true });
+      });
+    },
+    finish(sessionID, id, result) {
+      const item = entry(sessionID, id);
+      if (!item?.claimed)
+        return false;
+      item.result = result;
+      return true;
+    },
+    result: (sessionID, id) => entry(sessionID, id)?.result,
+    settle(sessionID, id) {
+      const list = pending.get(sessionID)?.filter((item) => item.id !== id);
+      if (list?.length)
+        pending.set(sessionID, list);
+      else
+        pending.delete(sessionID);
+    },
+    forget(sessionID) {
+      pending.delete(sessionID);
+      turns.delete(sessionID);
     }
-  }
+  };
 }
-function record3(value) {
-  return typeof value === "object" && value !== null ? value : {};
+
+// plugins/antigravity/src/plugin/fork/link.ts
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+var LINK_URL_ENV = "OPENCHAMBER_ANTIGRAVITY_LINK_URL";
+var LINK_TOKEN_ENV = "OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN";
+var BODY_LIMIT = 8 * 1024 * 1024;
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    request.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > BODY_LIMIT) {
+        reject(new Error("too large"));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    request.on("error", reject);
+  });
 }
-function contentText(value) {
-  if (!Array.isArray(value))
-    return json(value);
-  return value.map((item) => {
-    const entry = record3(item);
-    return entry.type === "text" && typeof entry.text === "string" ? entry.text : json(item);
-  }).join(`
-`);
-}
-function resultText(result) {
-  const data = record3(result);
-  if (data.type === "content")
-    return contentText(data.value);
-  if (data.type === "error") {
-    const value = record3(data.value);
-    const message = record3(value.error).message;
-    const content = Array.isArray(value.content) && value.content.length ? contentText(value.content) : "";
-    return [typeof message === "string" ? message : json(data.value), content].filter(Boolean).join(`
-`);
-  }
-  return typeof data.value === "string" ? data.value : json(data.value);
-}
-function isTool(part) {
-  return part != null && part.providerExecuted === true && typeof part.name === "string" && part.name.startsWith("antigravity_") && (part.type === "tool-call" || part.type === "tool-result");
-}
-function textPart(result, call) {
-  const input = call?.input;
-  const serialized = input === undefined ? "{}" : json(input);
-  const suffix = serialized === "{}" ? "" : ` (${serialized})`;
-  const status = record3(result.result).type === "error" ? "failed" : "result";
-  const cache = call?.cache ?? result.cache;
-  return { type: "text", text: `Antigravity tool ${result.name}${suffix} ${status}:
-${resultText(result.result)}`, ...cache === undefined ? {} : { cache } };
-}
-function replaceToolRunsWithText(messages) {
-  let changed = false;
-  const rewritten = [];
-  for (const message of messages) {
-    if (message?.role !== "assistant" || !Array.isArray(message.content) || !message.content.some(isTool)) {
-      rewritten.push(message);
-      continue;
+function createLink(handler) {
+  const token = randomBytes(32).toString("hex");
+  const expected = Buffer.from(`Bearer ${token}`);
+  let started;
+  const start = () => new Promise((resolve, reject) => {
+    const server = createServer((request, response) => {
+      const reply = (status, value) => {
+        if (response.writableEnded)
+          return;
+        response.statusCode = status;
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify(value));
+      };
+      const given = Buffer.from(request.headers.authorization ?? "");
+      if (request.method !== "POST" || given.length !== expected.length || !timingSafeEqual(given, expected))
+        return reply(401, { error: "unauthorized" });
+      const controller = new AbortController;
+      response.on("close", () => {
+        if (!response.writableEnded)
+          controller.abort();
+      });
+      readBody(request).then(async (text) => {
+        const body = JSON.parse(text);
+        if (typeof body !== "object" || body === null || Array.isArray(body))
+          return reply(400, { error: "bad request" });
+        reply(200, await handler(new URL(request.url ?? "/", "http://127.0.0.1").pathname, body, controller.signal));
+      }).catch(() => reply(400, { error: "bad request" }));
+    });
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.unref();
+      resolve({ server, url: `http://127.0.0.1:${server.address().port}` });
+    });
+  });
+  return {
+    async env() {
+      const { url } = await (started ??= start());
+      return { [LINK_URL_ENV]: url, [LINK_TOKEN_ENV]: token };
+    },
+    async close() {
+      const current = started;
+      started = undefined;
+      if (!current)
+        return;
+      const { server } = await current.catch(() => ({ server: undefined }));
+      if (server)
+        await new Promise((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        });
     }
-    changed = true;
-    const results = new Map;
-    message.content.forEach((part, index) => {
-      if (isTool(part) && part.type === "tool-result" && part.id !== undefined) {
-        const queue = results.get(part.id) ?? { indices: [], next: 0 };
-        queue.indices.push(index);
-        results.set(part.id, queue);
-      }
-    });
-    const pairs = new Map;
-    const consumed = new Set;
-    message.content.forEach((part, index) => {
-      if (!isTool(part) || part.type !== "tool-call" || part.id === undefined)
-        return;
-      const queue = results.get(part.id);
-      const resultIndex = queue?.indices[queue.next];
-      if (queue && resultIndex !== undefined) {
-        queue.next += 1;
-        pairs.set(index, resultIndex);
-        consumed.add(resultIndex);
-      }
-    });
-    const content = [];
-    message.content.forEach((part, index) => {
-      if (!isTool(part)) {
-        content.push(part);
-        return;
-      }
-      if (part.type === "tool-call") {
-        const resultIndex = pairs.get(index);
-        const result = resultIndex === undefined ? undefined : message.content[resultIndex];
-        if (result)
-          content.push(textPart(result, part));
-      } else if (!consumed.has(index)) {
-        content.push(textPart(part));
-      }
-    });
-    if (content.length)
-      rewritten.push({ ...message, content });
-  }
-  return changed ? rewritten : messages;
+  };
 }
+
+// plugins/antigravity/src/plugin/fork/rows.ts
+import { randomUUID } from "node:crypto";
 
 // plugins/antigravity/src/plugin/language-model.ts
 import { isAbsolute, relative, sep } from "node:path";
+
+// plugins/antigravity/src/plugin/fork/runtime-input.ts
+import { createHash } from "node:crypto";
+class NothingToSend extends Error {
+  constructor() {
+    super("Nothing is left to hand to the agent.");
+    this.name = "NothingToSend";
+  }
+}
+var HANDED_PREFIX = "fork-handed:";
+var CONTEXT_PREFIX = "fork-context:";
+var OUTPUT_HEAD = 2000;
+var OUTPUT_TAIL = 8000;
+var OPENCHAMBER_PREFIX = "openchamber.";
+var BLOCK_START = /^<context key="([^"]+)">$/;
+var BLOCK_END = "</context>";
+var REMOVED_LINE = /^The context under "([^"]+)" no longer applies\. Disregard it\.$/;
+var CONTEXT_HEADER = "OpenChamber context for this session. A block replaces any earlier block with the same key.";
+var EXCLUDED_METADATA_KEY = "instruction";
+var ADAPTER_KEY = "antigravity.adapter";
+var ADAPTER_TEXT = "You are running inside OpenChamber, a chat app, through its Antigravity extension. Your Markdown reply is rendered there, UI blocks included. OpenChamber's tools reach you through the MCP server named openchamber; the OpenChamber context blocks describe how to use them, with these differences in this chat: openchamber_render is not available, because its pages cannot be shown here. To ask the user anything, including a choice that sets the direction of the work, end your reply with a UI block (Choice and Input fields, or a Card per decision with a Button per option); the answer arrives as your next message. Do not use your own ask_question tool. For an HTML mockup, write it to a file in the project and show it with the openchamber tool's file.open action. Messages from OpenChamber, such as answers to your UI blocks, results of sessions you started, and a command the user ran from your reply with its output, arrive as your next prompt.";
+var ADAPTER_BLOCK = `<context key="${ADAPTER_KEY}">
+${ADAPTER_TEXT}
+${BLOCK_END}`;
+var LOCKS = Symbol.for("openchamber.antigravity.fork.runtime-input-locks");
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function recordList(value) {
+  if (Array.isArray(value))
+    return value;
+  if (isRecord2(value) && Array.isArray(value.data))
+    return value.data;
+  return;
+}
+function storedIDs(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+}
+function messageText(message) {
+  const content = message.content;
+  if (typeof content === "string")
+    return content;
+  if (!Array.isArray(content))
+    return "";
+  return content.map((part) => isRecord2(part) && typeof part.text === "string" ? part.text : "").join(`
+`);
+}
+function messagesAfterLastAssistant(messages) {
+  let start = 0;
+  messages.forEach((message, index) => {
+    if (message.role === "assistant")
+      start = index + 1;
+  });
+  return messages.slice(start);
+}
+function truncated(output) {
+  if (output.length <= OUTPUT_HEAD + OUTPUT_TAIL)
+    return output;
+  const cut = output.length - OUTPUT_HEAD - OUTPUT_TAIL;
+  return `${output.slice(0, OUTPUT_HEAD)}
+[... ${cut} characters cut ...]
+${output.slice(-OUTPUT_TAIL)}`;
+}
+function shellText(record) {
+  if (typeof record.command !== "string")
+    return;
+  const output = isRecord2(record.output) && typeof record.output.output === "string" ? record.output.output : "";
+  const exit = typeof record.exit === "number" ? String(record.exit) : "unknown";
+  return [
+    "The user ran this shell command in the session:",
+    "",
+    "Command:",
+    record.command,
+    "",
+    `Exit code: ${exit}`,
+    "",
+    "Output:",
+    truncated(output)
+  ].join(`
+`);
+}
+function runtimeText(record) {
+  if (!isRecord2(record))
+    return;
+  const metadata = isRecord2(record.metadata) ? record.metadata : undefined;
+  if (record.type === "synthetic") {
+    if (metadata === undefined || Object.keys(metadata).length === 0 || EXCLUDED_METADATA_KEY in metadata)
+      return;
+    return typeof record.text === "string" && record.text.trim() !== "" ? record.text : undefined;
+  }
+  if (record.type === "shell" && metadata?.background !== true)
+    return shellText(record);
+  return;
+}
+function readContext(text, removals, into) {
+  const lines = text.split(`
+`);
+  for (let index = 0;index < lines.length; index++) {
+    const line = lines[index] ?? "";
+    const start = BLOCK_START.exec(line);
+    if (start?.[1] !== undefined) {
+      const end = lines.indexOf(BLOCK_END, index + 1);
+      if (end < 0)
+        return;
+      if (start[1].startsWith(OPENCHAMBER_PREFIX))
+        into.set(start[1], lines.slice(index, end + 1).join(`
+`));
+      index = end;
+      continue;
+    }
+    const removed = removals ? REMOVED_LINE.exec(line) : null;
+    if (removed?.[1]?.startsWith(OPENCHAMBER_PREFIX))
+      into.set(removed[1], null);
+  }
+}
+function openchamberContext(system, messages) {
+  const blocks = new Map;
+  for (const entry of system)
+    readContext(entry.text, false, blocks);
+  for (const message of messages)
+    if (message.role === "system")
+      readContext(messageText(message), true, blocks);
+  return blocks;
+}
+function hash(text) {
+  return createHash("sha256").update(text).digest("hex").slice(0, 32);
+}
+function parseContextRecord(value) {
+  if (!isRecord2(value) || !isRecord2(value.blocks))
+    return { conversation: null, blocks: {} };
+  const blocks = Object.fromEntries(Object.entries(value.blocks).filter((entry) => typeof entry[1] === "string"));
+  return { conversation: typeof value.conversation === "string" ? value.conversation : null, blocks };
+}
+function contextUpdate(current, stored, conversation) {
+  const fresh = conversation === null || stored.conversation !== conversation;
+  const lines = [];
+  const blocks = {};
+  for (const [key, text] of current) {
+    if (text === null) {
+      if (!fresh && key in stored.blocks)
+        lines.push(`The context under "${key}" no longer applies. Disregard it.`);
+      continue;
+    }
+    blocks[key] = hash(text);
+    if (fresh || stored.blocks[key] !== blocks[key])
+      lines.push(text);
+  }
+  return { text: lines.length === 0 ? undefined : [CONTEXT_HEADER, ...lines].join(`
+
+`), record: { conversation, blocks } };
+}
+function lockTable() {
+  const existing = Reflect.get(globalThis, LOCKS);
+  if (existing instanceof Map)
+    return existing;
+  const table = new Map;
+  Reflect.set(globalThis, LOCKS, table);
+  return table;
+}
+async function withSessionLock(sessionID, task) {
+  const table = lockTable();
+  const result = (table.get(sessionID) ?? Promise.resolve()).then(task);
+  const tail = result.then(() => {
+    return;
+  }, () => {
+    return;
+  });
+  table.set(sessionID, tail);
+  tail.then(() => {
+    if (table.get(sessionID) === tail)
+      table.delete(sessionID);
+  });
+  return result;
+}
+function createRuntimeInput(ctx) {
+  const pending = new WeakMap;
+  const deliveries = new WeakMap;
+  const runtimeEntries = async (sessionID, suffixIDs) => {
+    const records = recordList(await ctx.session.context({ sessionID }));
+    if (records === undefined)
+      return [];
+    const handed = new Set(storedIDs(await ctx.storage.get(HANDED_PREFIX + sessionID)));
+    const byID = new Map(records.flatMap((record) => isRecord2(record) && typeof record.id === "string" ? [[record.id, record]] : []));
+    return suffixIDs.flatMap((id) => {
+      if (handed.has(id))
+        return [];
+      const text = runtimeText(byID.get(id));
+      return text === undefined ? [] : [{ id, part: { kind: "text", text } }];
+    });
+  };
+  const claimAndHandOver = async (state, handOver) => {
+    const key = HANDED_PREFIX + state.sessionID;
+    let handed;
+    try {
+      handed = storedIDs(await ctx.storage.get(key));
+    } catch {
+      throw new DeliveryNotRecorded;
+    }
+    const handedSet = new Set(handed);
+    const fresh = state.entries.filter((entry) => !handedSet.has(entry.id));
+    if (fresh.length !== state.entries.length)
+      state.parts.splice(0, state.entries.length, ...fresh.map((entry) => entry.part));
+    if (fresh.length === 0 && state.userParts === 0)
+      throw new NothingToSend;
+    await handOver();
+    if (fresh.length === 0)
+      return;
+    const suffixSet = new Set(state.suffixIDs);
+    const kept = handed.filter((id) => suffixSet.has(id));
+    try {
+      await ctx.storage.set(key, [...kept, ...fresh.map((entry) => entry.id)]);
+    } catch {
+      throw new DeliveryNotRecorded;
+    }
+  };
+  const prepareContext = async (state, conversationID) => {
+    if (state.context.size === 0)
+      return;
+    const stored = parseContextRecord(await ctx.storage.get(CONTEXT_PREFIX + state.sessionID).catch(() => {
+      return;
+    }));
+    const update = contextUpdate(new Map([[ADAPTER_KEY, ADAPTER_BLOCK], ...state.context]), stored, conversationID ?? null);
+    if (update.text !== undefined)
+      state.parts.unshift({ kind: "text", text: update.text });
+    return update.record;
+  };
+  return {
+    async extend(request, submitted) {
+      if (submitted === undefined)
+        return;
+      const suffixIDs = messagesAfterLastAssistant(request.messages).flatMap((message) => typeof message.id === "string" ? [message.id] : []);
+      const entries = await runtimeEntries(request.sessionID, suffixIDs).catch(() => []);
+      const parts = [...entries.map((entry) => entry.part), ...submitted.parts];
+      const messageIDs = [...submitted.messageIDs];
+      pending.set(messageIDs, {
+        sessionID: request.sessionID,
+        parts,
+        entries,
+        userParts: submitted.parts.length,
+        suffixIDs,
+        context: openchamberContext(request.system, request.messages)
+      });
+      return { parts, messageIDs };
+    },
+    async beforeSend(sessionID, messageIDs, conversationID, handOver) {
+      const state = pending.get(messageIDs);
+      if (state === undefined || state.sessionID !== sessionID)
+        return handOver();
+      pending.delete(messageIDs);
+      await withSessionLock(sessionID, () => claimAndHandOver(state, handOver));
+      const record = await prepareContext(state, conversationID).catch(() => {
+        return;
+      });
+      if (record !== undefined && record.conversation !== null)
+        deliveries.set(messageIDs, { sessionID, record });
+    },
+    afterSend(messageIDs) {
+      const delivery = deliveries.get(messageIDs);
+      if (delivery === undefined)
+        return;
+      deliveries.delete(messageIDs);
+      ctx.storage.set(CONTEXT_PREFIX + delivery.sessionID, { conversation: delivery.record.conversation, blocks: { ...delivery.record.blocks } }).catch(() => {
+        return;
+      });
+    },
+    async forget(sessionID) {
+      await Promise.all([HANDED_PREFIX, CONTEXT_PREFIX].map((prefix) => ctx.storage.remove(prefix + sessionID).catch(() => {
+        return;
+      })));
+    }
+  };
+}
 
 // plugins/antigravity/src/plugin/tool-name.ts
 var TOOL_NAMES = [
@@ -14599,7 +15032,7 @@ function createLanguageModel(modelID, dependencies) {
       const resolved = resolveSlug(dependencies.groups(), modelID, { ...slug === undefined ? {} : { slug }, ...effort === undefined ? {} : { effort } }) ?? slug ?? modelID;
       const abort = new AbortController;
       const signal = options.abortSignal ? AbortSignal.any([abort.signal, options.abortSignal]) : abort.signal;
-      const renderer = createRenderer(dependencies.directory);
+      const renderer = dependencies.renderer?.({ sessionID, agent, ...dependencies.directory === undefined ? {} : { directory: dependencies.directory } }) ?? createRenderer(dependencies.directory);
       let cancelled = false;
       let ended = false;
       const stream = new ReadableStream({
@@ -14630,7 +15063,8 @@ function createLanguageModel(modelID, dependencies) {
           };
           const request = { sessionID, agent, slug: resolved, prompt: input.parts };
           Promise.resolve().then(() => dependencies.run(request, {
-            beforePrompt: () => dependencies.beforeSend(sessionID, input.messageIDs),
+            beforePrompt: (conversationID) => dependencies.beforeSend(sessionID, input.messageIDs, conversationID),
+            onDispatched: () => dependencies.afterSend?.(input.messageIDs),
             onConversation(state) {
               if (!cancelled && !ended && state === "fresh" && hasEarlierTurns(options)) {
                 try {
@@ -14661,6 +15095,9 @@ function createLanguageModel(modelID, dependencies) {
               if (error instanceof TurnDeclined) {
                 emit([{ type: "text-start", id: "declined-notice" }, { type: "text-delta", id: "declined-notice", delta: DECLINED_NOTICE }, { type: "text-end", id: "declined-notice" }]);
                 finish({ stopReason: "permission_declined", usage: undefined, contextTokens: dependencies.carriedContextTokens?.(sessionID) });
+              } else if (error instanceof NothingToSend) {
+                emit([{ type: "text-start", id: "no-input-notice" }, { type: "text-delta", id: "no-input-notice", delta: NO_INPUT_NOTICE }, { type: "text-end", id: "no-input-notice" }]);
+                finish({ stopReason: "no_user_input", usage: undefined, contextTokens: dependencies.carriedContextTokens?.(sessionID) });
               } else {
                 fail(error);
               }
@@ -14677,6 +15114,417 @@ function createLanguageModel(modelID, dependencies) {
       return { stream };
     }
   };
+}
+
+// plugins/antigravity/src/plugin/fork/rows.ts
+var MCP_PREFIX = /^MCP Tool [^\n]*\n/;
+function record3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
+}
+function todoStatus(value) {
+  const text = typeof value === "string" ? value.toLowerCase().replace(/[\s-]+/g, "_") : "";
+  if (["done", "completed", "complete", "finished", "success", "succeeded"].includes(text))
+    return "completed";
+  if (["in_progress", "active", "running", "current", "doing", "started"].includes(text))
+    return "in_progress";
+  if (["cancelled", "canceled", "skipped", "failed", "abandoned"].includes(text))
+    return "cancelled";
+  return "pending";
+}
+function todosFrom(items, field) {
+  if (!Array.isArray(items))
+    return [];
+  return items.flatMap((item) => {
+    const entry = record3(item);
+    const content = entry?.[field] ?? entry?.content ?? entry?.title ?? entry?.description;
+    return typeof content === "string" && content.trim() ? [{ content: content.trim(), status: todoStatus(entry?.status) }] : [];
+  });
+}
+function todoSummary(todos) {
+  if (!todos.length)
+    return "Todos cleared";
+  const done = todos.filter((todo) => todo.status === "completed").length;
+  const active = todos.filter((todo) => todo.status === "in_progress").map((todo) => JSON.stringify(todo.content));
+  return `Todos updated: ${done}/${todos.length} completed${active.length ? `. In progress: ${active.join(", ")}` : ""}`;
+}
+function modeOf(report, final = false) {
+  const input = record3(report.rawInput);
+  const mcp = report.name === "call_mcp_tool" || input !== undefined && (("ServerName" in input) || ("ToolName" in input));
+  const named = typeof input?.ServerName === "string" && typeof input.ToolName === "string";
+  if (mcp && !final && (!named || isOpenChamberServer(input?.ServerName) && !("Arguments" in input)))
+    return;
+  if (input && isOpenChamberServer(input.ServerName) && typeof input.ToolName === "string")
+    return { type: "openchamber", tool: input.ToolName, args: input.Arguments ?? {} };
+  if (report.name === "update_steps" && Array.isArray(input?.steps))
+    return { type: "todo" };
+  if (report.rawInput !== undefined)
+    return { type: "plain" };
+  return;
+}
+function createRowsRenderer(options) {
+  const { directory, sessionID, calls } = options;
+  const entries = new Map;
+  const prose = createRenderer();
+  const close = () => prose.end();
+  const todoRow = (id, todos) => [
+    ...close(),
+    { type: "tool-call", toolCallId: id, toolName: TODO_TOOL, input: JSON.stringify({ todos }), providerExecuted: true },
+    { type: "tool-result", toolCallId: id, toolName: TODO_TOOL, result: todoSummary(todos), isError: false }
+  ];
+  const call = (entry) => {
+    const mode = entry.mode;
+    const id = entry.report.toolCallId;
+    if (mode?.type === "openchamber")
+      return { type: "tool-call", toolCallId: id, toolName: mode.tool, input: JSON.stringify(mode.args), providerExecuted: true };
+    if (mode?.type === "todo")
+      return { type: "tool-call", toolCallId: id, toolName: TODO_TOOL, input: JSON.stringify({ todos: todosFrom(record3(entry.report.rawInput)?.steps, "title") }), providerExecuted: true };
+    return createRenderer(directory).push({ kind: "tool-call", call: { ...entry.report, content: [], status: "completed" } }).find((part) => part.type === "tool-call");
+  };
+  const result = (entry, status) => {
+    const mode = entry.mode;
+    const id = entry.report.toolCallId;
+    const name = entry.started;
+    if (mode?.type === "openchamber") {
+      const reported = calls.result(sessionID, id);
+      calls.settle(sessionID, id);
+      const fallback = (entry.report.content ?? []).flatMap((item) => item.type === "text" ? [item.text] : []).join(`
+`).replace(MCP_PREFIX, "");
+      const text = reported?.text ?? (fallback || formatToolResult({ ...entry.report, toolName: name }, status, directory));
+      return { type: "tool-result", toolCallId: id, toolName: name, result: text, isError: reported ? !reported.ok : status !== "completed" };
+    }
+    if (mode?.type === "todo") {
+      const todos = todosFrom(record3(entry.report.rawInput)?.steps, "title");
+      return { type: "tool-result", toolCallId: id, toolName: name, result: status === "completed" ? todoSummary(todos) : formatToolResult({ ...entry.report, toolName: name }, status, directory), isError: status !== "completed" };
+    }
+    return { type: "tool-result", toolCallId: id, toolName: name, result: formatToolResult({ ...entry.report, toolName: toolNameForKind(entry.report.kind) }, status, directory), isError: status !== "completed" };
+  };
+  const start = (entry) => {
+    const part = call(entry);
+    entry.started = part.toolName;
+    if (entry.mode?.type === "openchamber")
+      calls.add(sessionID, entry.report.toolCallId, entry.mode.tool, entry.mode.args);
+    return [...close(), part];
+  };
+  const settle = (entry, status) => {
+    entry.mode ??= modeOf(entry.report, true) ?? { type: "plain" };
+    const parts = entry.started ? [...close()] : start(entry);
+    entry.settled = true;
+    return [...parts, result(entry, status)];
+  };
+  return {
+    push(update) {
+      if (update.kind === "message" || update.kind === "thought")
+        return prose.push(update);
+      const report = update.call;
+      if (report.toolCallId === PLAN_CALL_ID)
+        return todoRow(`${PLAN_CALL_ID}-${randomUUID()}`, todosFrom(record3(report.rawInput)?.entries, "content"));
+      let entry = entries.get(report.toolCallId);
+      if (!entry)
+        entries.set(report.toolCallId, entry = { report, settled: false });
+      else if (!entry.settled)
+        entry.report = { ...entry.report, ...report };
+      if (entry.settled)
+        return [];
+      if (report.status === "completed" || report.status === "failed")
+        return settle(entry, report.status);
+      if (entry.started)
+        return [];
+      entry.mode ??= modeOf(entry.report);
+      if (entry.mode?.type === "openchamber" || entry.mode && entry.report.status === "in_progress")
+        return start(entry);
+      return [];
+    },
+    end() {
+      const parts = close();
+      for (const entry of entries.values())
+        if (!entry.settled)
+          parts.push(...settle(entry, "incomplete"));
+      return parts;
+    }
+  };
+}
+
+// plugins/antigravity/src/plugin/fork/secret.ts
+var hidden = (code) => code < 32 || code >= 127 && code <= 159 || code === 1564 || code >= 8203 && code <= 8207 || code >= 8232 && code <= 8238 || code >= 8288 && code <= 8297 || code === 65279;
+var visible = (value) => Array.from(value, (char) => {
+  const code = char.codePointAt(0) ?? 0;
+  return hidden(code) ? `\\u{${code.toString(16).toUpperCase().padStart(4, "0")}}` : char;
+}).join("");
+var word = (value) => /^[A-Za-z0-9_/.,:=@%+-]+$/.test(value) ? value : `'${visible(value).replaceAll("'", "'\\''")}'`;
+function secretCommand(input) {
+  const fields = typeof input === "object" && input !== null ? input : {};
+  const program = typeof fields.program === "string" ? fields.program.trim() : "";
+  if (!program)
+    return { error: 'program is required: the executable to run, by name on PATH or by absolute path. It runs without a shell; for a script pass program "sh" (or "bash") with args ["-c", "<script>"]' };
+  const args = fields.args === undefined ? [] : fields.args;
+  if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string"))
+    return { error: "args must be an array of strings" };
+  if (args.length > 64)
+    return { error: `args has ${args.length} entries; the limit is 64` };
+  const length = program.length + args.reduce((total, arg) => total + arg.length + 1, 0);
+  if (length > 32000)
+    return { error: `The command is ${length} characters; the limit is 32000. Put a long script in a file and run that` };
+  return { program, line: [program, ...args].map(word).join(" ") };
+}
+
+// plugins/antigravity/src/plugin/fork/index.ts
+var CARD_UNATTACHED = "Could not attach the card to this chat; try again.";
+var CARD_AMBIGUOUS = "Ask for one secret at a time.";
+function hasErrorName(error, name) {
+  return typeof error === "object" && error !== null && (("_tag" in error) && error._tag === name || ("name" in error) && error.name === name);
+}
+function declined(error) {
+  if (hasErrorName(error, "Tool.Error") && typeof error === "object" && error !== null && "error" in error && hasErrorName(error.error, "Permission.CorrectedError")) {
+    const cause = error.error;
+    const feedback = cause.feedback ?? ("message" in error ? error.message : undefined);
+    if (typeof feedback === "string")
+      return `The user declined to run this command and said: ${feedback}`;
+  }
+  return "The user declined to run this command.";
+}
+function linkHandler(calls, permission) {
+  return async (route, body, signal) => {
+    const sessionID = typeof body.sessionID === "string" ? body.sessionID : undefined;
+    if (route === "/tools") {
+      const names = Array.isArray(body.names) ? body.names.filter((name) => typeof name === "string") : [];
+      return { tools: sessionID ? calls.allowedTools(sessionID, names) : [] };
+    }
+    if (route === "/end") {
+      const accepted = sessionID !== undefined && typeof body.callID === "string" && typeof body.text === "string" && calls.finish(sessionID, body.callID, { text: body.text, ok: body.ok === true });
+      return { accepted };
+    }
+    if (route !== "/begin" || !sessionID || typeof body.tool !== "string")
+      return {};
+    const card = body.card === true;
+    const claim = await calls.claim(sessionID, body.tool, body.arguments, { single: card, signal });
+    if (claim && "ambiguous" in claim)
+      return { denied: CARD_AMBIGUOUS };
+    const callID = claim?.id;
+    if (card && callID === undefined)
+      return { denied: CARD_UNATTACHED };
+    if (body.command === undefined)
+      return { callID };
+    const command = secretCommand(body.command);
+    if ("error" in command)
+      return { callID, denied: command.error };
+    const agent = calls.agent(sessionID);
+    if (!agent)
+      return { callID, denied: "Antigravity could not tell which agent is running this turn, so the command was not approved." };
+    try {
+      await permission.assert({ sessionID, agent, action: "shell", resources: [command.line], save: [`${command.program} *`] });
+      return { callID };
+    } catch (error) {
+      return { callID, denied: declined(error) };
+    }
+  };
+}
+function createFork(ctx) {
+  const calls = createCallRegistry();
+  const link = createLink(linkHandler(calls, ctx.permission));
+  return {
+    calls,
+    env: () => link.env().catch(() => ({})),
+    renderer({ sessionID, agent, directory }) {
+      calls.turn(sessionID, agent);
+      return createRowsRenderer({ sessionID, calls, ...directory === undefined ? {} : { directory } });
+    },
+    close: () => link.close()
+  };
+}
+
+// plugins/antigravity/src/plugin/fork/title.ts
+var TITLE_AGENT = "title";
+var SMALL_FAMILIES = ["gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku"];
+var TITLE_DEADLINE_MS = 30000;
+var TITLE_LIMIT = 100;
+var QUOTES = /^["'`]+|["'`]+$/g;
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function unwrap(value) {
+  return isRecord3(value) && "data" in value ? value.data : value;
+}
+function modelRef(value) {
+  if (!isRecord3(value) || typeof value.providerID !== "string" || typeof value.id !== "string")
+    return;
+  if (value.providerID === PROVIDER_ID)
+    return;
+  return { providerID: value.providerID, id: value.id, ...typeof value.variant === "string" ? { variant: value.variant } : {} };
+}
+async function titleModel(host, directory) {
+  const agent = unwrap(await host.agent.get({ agentID: TITLE_AGENT, location: { directory } }).catch(() => {
+    return;
+  }));
+  const configured = isRecord3(agent) ? agent.model : undefined;
+  if (configured !== undefined)
+    return modelRef(configured);
+  if (host.model === undefined)
+    return;
+  const fallback = unwrap(await host.model.default().catch(() => {
+    return;
+  }));
+  const base = modelRef(fallback);
+  if (base === undefined)
+    return;
+  const listed = unwrap(await host.model.list().catch(() => {
+    return;
+  }));
+  const models = Array.isArray(listed) ? listed.filter(isRecord3) : [];
+  const small = SMALL_FAMILIES.flatMap((family) => models.find((model) => model.providerID === base.providerID && model.family === family && model.status === "active") ?? [])[0];
+  return modelRef(small) ?? base;
+}
+function textOf(message) {
+  const content = message.content;
+  if (typeof content === "string")
+    return content;
+  if (!Array.isArray(content))
+    return "";
+  return content.map((part) => isRecord3(part) && typeof part.text === "string" ? part.text : "").filter(Boolean).join(`
+`);
+}
+function titlePrompt(request) {
+  const user = request.messages.filter((message) => message.role === "user").map(textOf);
+  return [...request.system.map((entry) => entry.text), ...user].filter((text) => text.trim() !== "").join(`
+
+`);
+}
+function cleanTitle(text) {
+  if (typeof text !== "string")
+    return;
+  const line = text.split(`
+`).map((value) => value.trim().replace(QUOTES, "").trim()).find(Boolean);
+  return line === undefined ? undefined : line.slice(0, TITLE_LIMIT);
+}
+async function withDeadline(work) {
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      resolve(undefined);
+    }, TITLE_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function generatedTitle(host, directory, request) {
+  const generate = host.experimental?.generate;
+  if (generate === undefined)
+    return;
+  const prompt = titlePrompt(request);
+  if (prompt === "")
+    return;
+  const remote = async () => {
+    const model = await titleModel(host, directory);
+    if (model === undefined)
+      return;
+    const result = unwrap(await generate.text({ prompt, model }));
+    return cleanTitle(isRecord3(result) ? result.text : undefined);
+  };
+  return withDeadline(remote().catch(() => {
+    return;
+  }));
+}
+
+// plugins/antigravity/src/plugin/handoff.ts
+function json(value) {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    try {
+      return String(value);
+    } catch {
+      return "[unserializable]";
+    }
+  }
+}
+function record4(value) {
+  return typeof value === "object" && value !== null ? value : {};
+}
+function contentText(value) {
+  if (!Array.isArray(value))
+    return json(value);
+  return value.map((item) => {
+    const entry = record4(item);
+    return entry.type === "text" && typeof entry.text === "string" ? entry.text : json(item);
+  }).join(`
+`);
+}
+function resultText(result) {
+  const data = record4(result);
+  if (data.type === "content")
+    return contentText(data.value);
+  if (data.type === "error") {
+    const value = record4(data.value);
+    const message = record4(value.error).message;
+    const content = Array.isArray(value.content) && value.content.length ? contentText(value.content) : "";
+    return [typeof message === "string" ? message : json(data.value), content].filter(Boolean).join(`
+`);
+  }
+  return typeof data.value === "string" ? data.value : json(data.value);
+}
+function isTool(part) {
+  return part != null && part.providerExecuted === true && typeof part.name === "string" && (part.name.startsWith("antigravity_") || isForkRow(part.name)) && (part.type === "tool-call" || part.type === "tool-result");
+}
+function textPart(result, call) {
+  const input = call?.input;
+  const serialized = input === undefined ? "{}" : json(input);
+  const suffix = serialized === "{}" ? "" : ` (${serialized})`;
+  const status = record4(result.result).type === "error" ? "failed" : "result";
+  const cache = call?.cache ?? result.cache;
+  return { type: "text", text: `Antigravity tool ${result.name}${suffix} ${status}:
+${resultText(result.result)}`, ...cache === undefined ? {} : { cache } };
+}
+function replaceToolRunsWithText(messages) {
+  let changed = false;
+  const rewritten = [];
+  for (const message of messages) {
+    if (message?.role !== "assistant" || !Array.isArray(message.content) || !message.content.some(isTool)) {
+      rewritten.push(message);
+      continue;
+    }
+    changed = true;
+    const results = new Map;
+    message.content.forEach((part, index) => {
+      if (isTool(part) && part.type === "tool-result" && part.id !== undefined) {
+        const queue = results.get(part.id) ?? { indices: [], next: 0 };
+        queue.indices.push(index);
+        results.set(part.id, queue);
+      }
+    });
+    const pairs = new Map;
+    const consumed = new Set;
+    message.content.forEach((part, index) => {
+      if (!isTool(part) || part.type !== "tool-call" || part.id === undefined)
+        return;
+      const queue = results.get(part.id);
+      const resultIndex = queue?.indices[queue.next];
+      if (queue && resultIndex !== undefined) {
+        queue.next += 1;
+        pairs.set(index, resultIndex);
+        consumed.add(resultIndex);
+      }
+    });
+    const content = [];
+    message.content.forEach((part, index) => {
+      if (!isTool(part)) {
+        content.push(part);
+        return;
+      }
+      if (part.type === "tool-call") {
+        const resultIndex = pairs.get(index);
+        const result = resultIndex === undefined ? undefined : message.content[resultIndex];
+        if (result)
+          content.push(textPart(result, part));
+      } else if (!consumed.has(index)) {
+        content.push(textPart(part));
+      }
+    });
+    if (content.length)
+      rewritten.push({ ...message, content });
+  }
+  return changed ? rewritten : messages;
 }
 
 // plugins/antigravity/src/plugin/model-discovery.ts
@@ -14748,13 +15596,13 @@ function startModelDiscovery(options) {
 }
 
 // plugins/antigravity/src/plugin/permission-bridge.ts
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 var TOOL_ERROR = "Tool.Error";
 var DECLINED_ERROR = "Permission.DeclinedError";
 var TOKEN_KEY = "openchamberAntigravityRequest";
 var CLEANUP_LOOKS = 5;
 var CLEANUP_DELAY_MS = 200;
-function hasErrorName(error, name) {
+function hasErrorName2(error, name) {
   return typeof error === "object" && error !== null && (("_tag" in error) && error._tag === name || ("name" in error) && error.name === name);
 }
 function planningErrorName(error) {
@@ -14802,7 +15650,7 @@ function createPermissionBridge(permission, context, options = {}) {
   async function assertCheck(check, signal) {
     if (signal.aborted)
       throw new DOMException("Permission interrupted", "AbortError");
-    const token = (options.token ?? randomUUID)();
+    const token = (options.token ?? randomUUID2)();
     const key = tokenKey(check.metadata);
     let settled = false;
     let onAbort = () => {};
@@ -14835,8 +15683,8 @@ function createPermissionBridge(permission, context, options = {}) {
     } catch (error) {
       if (signal.aborted)
         throw new DOMException("Permission interrupted", "AbortError");
-      if (hasErrorName(error, TOOL_ERROR)) {
-        if (typeof error === "object" && error !== null && "error" in error && hasErrorName(error.error, "Permission.CorrectedError")) {
+      if (hasErrorName2(error, TOOL_ERROR)) {
+        if (typeof error === "object" && error !== null && "error" in error && hasErrorName2(error.error, "Permission.CorrectedError")) {
           const cause = error.error;
           const feedback = cause.feedback ?? ("message" in error ? error.message : undefined);
           if (typeof feedback === "string")
@@ -14844,7 +15692,7 @@ function createPermissionBridge(permission, context, options = {}) {
         }
         return "denied";
       }
-      if (hasErrorName(error, DECLINED_ERROR))
+      if (hasErrorName2(error, DECLINED_ERROR))
         throw new TurnDeclined;
       throw error;
     } finally {
@@ -15308,13 +16156,13 @@ function createProviderConnection(options) {
 }
 
 // plugins/antigravity/src/plugin/side-requests.ts
-var TITLE_LIMIT = 60;
+var TITLE_LIMIT2 = 60;
 var SUMMARY_MESSAGE_LIMIT = 40;
 var SUMMARY_TEXT_LIMIT = 500;
 var FALLBACK_TITLE = "Untitled session";
 var SUMMARY_INTRO = "Compacting does not shrink Antigravity's own context. This summary lists the visible messages.";
 var TITLE_ELLIPSIS = "…";
-function textOf(content) {
+function textOf2(content) {
   if (!Array.isArray(content))
     return "";
   return content.flatMap((part) => {
@@ -15355,7 +16203,7 @@ function firstNonemptyLine(text) {
       result += " ";
     result += character;
     space = false;
-    if (result.length > TITLE_LIMIT)
+    if (result.length > TITLE_LIMIT2)
       break;
   }
   return result;
@@ -15371,7 +16219,7 @@ function stripLeadingRole(text) {
 }
 function localTitle(messages, submitted) {
   const user = messages.find((message) => message.role === "user");
-  let source = submitted?.trim() ? submitted : textOf(user?.content);
+  let source = submitted?.trim() ? submitted : textOf2(user?.content);
   if (!submitted?.trim()) {
     const message = blockContent(source, "message");
     const conversation = message === undefined ? blockContent(source, "conversation") : undefined;
@@ -15380,13 +16228,13 @@ function localTitle(messages, submitted) {
       source = stripLeadingRole(source);
   }
   const firstLine = firstNonemptyLine(source);
-  if (firstLine.length <= TITLE_LIMIT)
+  if (firstLine.length <= TITLE_LIMIT2)
     return firstLine || FALLBACK_TITLE;
-  return `${truncate(firstLine, TITLE_LIMIT - TITLE_ELLIPSIS.length)}${TITLE_ELLIPSIS}`;
+  return `${truncate(firstLine, TITLE_LIMIT2 - TITLE_ELLIPSIS.length)}${TITLE_ELLIPSIS}`;
 }
 function localCompactionSummary(messages) {
   const lines = messages.filter((message) => message.role === "user" || message.role === "assistant").slice(-SUMMARY_MESSAGE_LIMIT).flatMap((message) => {
-    const text = textOf(message.content).replace(/\s+/g, " ").trim();
+    const text = textOf2(message.content).replace(/\s+/g, " ").trim();
     return text ? [`${message.role === "user" ? "User" : "Assistant"}: ${truncate(text, SUMMARY_TEXT_LIMIT)}`] : [];
   });
   return [SUMMARY_INTRO, ...lines].join(`
@@ -15394,7 +16242,7 @@ function localCompactionSummary(messages) {
 }
 
 // plugins/antigravity/src/plugin/user-input.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 var ASSISTANT_ROLE = "assistant";
 var USER_TYPE = "user";
 var IMAGE_MIME_PREFIX = "image/";
@@ -15408,10 +16256,10 @@ var DEFAULT_ID_LIMIT = 50;
 var DEFAULT_SESSION_LIMIT = 500;
 var OUTBOX_KEY_PREFIX = "outbox:";
 var STALE_HANDOVER_MESSAGE = "The message is no longer pending, so it was not handed over again.";
-function isRecord2(value) {
+function isRecord4(value) {
   return typeof value === "object" && value !== null;
 }
-function messagesAfterLastAssistant(messages) {
+function messagesAfterLastAssistant2(messages) {
   let start = 0;
   messages.forEach((message, index) => {
     if (message.role === ASSISTANT_ROLE)
@@ -15422,12 +16270,12 @@ function messagesAfterLastAssistant(messages) {
 function storedList(storedRecords) {
   if (Array.isArray(storedRecords))
     return storedRecords;
-  if (isRecord2(storedRecords) && Array.isArray(storedRecords.data))
+  if (isRecord4(storedRecords) && Array.isArray(storedRecords.data))
     return storedRecords.data;
   return;
 }
 function parseRecord(value) {
-  if (!isRecord2(value) || typeof value.id !== "string" || typeof value.type !== "string")
+  if (!isRecord4(value) || typeof value.id !== "string" || typeof value.type !== "string")
     return;
   return {
     id: value.id,
@@ -15464,7 +16312,7 @@ function isPlausibleBase64(value) {
   return value.length >= BASE64_UNIT_LENGTH && value.length % BASE64_UNIT_LENGTH === 0 && BASE64_PATTERN.test(value);
 }
 function imagePart(file) {
-  if (!isRecord2(file) || typeof file.data !== "string")
+  if (!isRecord4(file) || typeof file.data !== "string")
     return;
   const data = fileData(file.data);
   if (data === undefined)
@@ -15497,7 +16345,7 @@ function submittedInput(requestMessages, storedRecords, pending) {
   const submitted = new Set(pending);
   const parts = [];
   const messageIDs = [];
-  for (const message of messagesAfterLastAssistant(requestMessages)) {
+  for (const message of messagesAfterLastAssistant2(requestMessages)) {
     const record = recordFor(message, records);
     if (record === undefined || record.type !== USER_TYPE || !submitted.has(record.id))
       continue;
@@ -15517,7 +16365,7 @@ function firstSubmittedText(storedRecords) {
   return;
 }
 function createInputRegistry(options = {}) {
-  const newToken = options.token ?? randomUUID2;
+  const newToken = options.token ?? randomUUID3;
   const limit = options.limit ?? DEFAULT_TOKEN_LIMIT;
   const offers = new Map;
   const evictOldest = () => {
@@ -15555,7 +16403,7 @@ function createInputRegistry(options = {}) {
 function outboxKey(sessionID) {
   return OUTBOX_KEY_PREFIX + sessionID;
 }
-function storedIDs(value) {
+function storedIDs2(value) {
   if (!Array.isArray(value))
     return [];
   const ids = value.filter((item) => typeof item === "string" && item.length > 0);
@@ -15622,7 +16470,7 @@ function createOutbox(storage, options = {}) {
       state.unsaved = [...state.ids];
     }
     if (state.tracked)
-      state.ids = mergeIDs(storedIDs(value), state.unsaved, idLimit);
+      state.ids = mergeIDs(storedIDs2(value), state.unsaved, idLimit);
   };
   const commit = async (sessionID, state, ids) => {
     await storage.set(outboxKey(sessionID), [...ids]);
@@ -15815,7 +16663,7 @@ async function recordHandover(outbox, sessionID, messageIDs) {
     throw new DeliveryNotRecorded;
   }
 }
-function registerHooks(ctx, state, layer, inputs, saveWindow, connection) {
+function registerHooks(ctx, state, layer, inputs, saveWindow, connection, fork) {
   return [
     () => ctx.aisdk.hook("sdk", (input) => {
       if (!state.owned || input.package !== SDK_PACKAGE)
@@ -15827,7 +16675,11 @@ function registerHooks(ctx, state, layer, inputs, saveWindow, connection) {
           directory: ctx.location.directory,
           groups: () => state.groups,
           takeInput: (token, sessionID) => inputs.registry.take(token, sessionID),
-          beforeSend: (sessionID, messageIDs) => recordHandover(inputs.outbox, sessionID, messageIDs)
+          beforeSend: (sessionID, messageIDs, conversationID) => inputs.runtime.beforeSend(sessionID, messageIDs, conversationID, () => recordHandover(inputs.outbox, sessionID, messageIDs)),
+          afterSend: (messageIDs) => {
+            inputs.runtime.afterSend(messageIDs);
+          },
+          renderer: fork.renderer
         })
       };
     }, HOOK_SCOPE),
@@ -15852,11 +16704,12 @@ function registerHooks(ctx, state, layer, inputs, saveWindow, connection) {
     () => ctx.session.hook("context", async (input) => {
       if (!state.owned)
         return;
-      input.options[INPUT_OPTION] = inputs.registry.offer(input.sessionID, await submittedFor(ctx, inputs.outbox, input.sessionID, input.messages));
+      fork.calls.noteTools(input.sessionID, input.tools, input);
+      input.options[INPUT_OPTION] = inputs.registry.offer(input.sessionID, await inputs.runtime.extend(input, await submittedFor(ctx, inputs.outbox, input.sessionID, input.messages)));
     }, HOOK_SCOPE),
     () => ctx.session.hook("title", async (input) => {
       if (state.owned)
-        input.result = localTitle(input.messages, firstSubmittedText(await storedRecords(ctx, input.sessionID)));
+        input.result = await generatedTitle(ctx, ctx.location.directory, input) ?? localTitle(input.messages, firstSubmittedText(await storedRecords(ctx, input.sessionID)));
     }, HOOK_SCOPE),
     () => ctx.session.hook("compaction", (input) => {
       if (state.owned)
@@ -15884,6 +16737,7 @@ async function removeDeletedSessions(events, layer, inputs) {
       return;
     });
     await inputs.outbox.forget(sessionID);
+    await inputs.runtime.forget(sessionID);
   }
 }
 function watchDeletedSessions(ctx, layer, inputs) {
@@ -15969,9 +16823,10 @@ async function setup(ctx, runtime) {
   const state = { models, groups: groupModels(models), windows, offeredWindows: new Map, owned: false };
   const connection = createProviderConnection({ integration: ctx.integration, storage: ctx.storage, warn: runtime.warn, isOwned: () => state.owned });
   const binary = () => resolveBinary(runtime);
+  const fork = createFork(ctx);
   const layer = createSessionLayer({
     directory: ctx.location.directory,
-    connect: ({ permission }) => startAgent({ binary: binary(), cwd: ctx.location.directory, env: runtime.env, clientVersion: PLUGIN_VERSION, permission }),
+    connect: async ({ permission }) => startAgent({ binary: binary(), cwd: ctx.location.directory, env: { ...runtime.env, ...await fork.env() }, clientVersion: PLUGIN_VERSION, permission }),
     askPermission: createPermissionBridge(ctx.permission, {
       paths: { directory: ctx.location.directory, projectDirectory: ctx.location.project.directory, home: runtime.homedir },
       shell: runtime.env.SHELL || (runtime.platform === "win32" ? "powershell.exe" : "/bin/sh"),
@@ -15983,7 +16838,7 @@ async function setup(ctx, runtime) {
     store: createConversationStore(ctx.storage),
     onModels: createModelSink(ctx, state, runtime.warn, connection)
   });
-  const inputs = { registry: createInputRegistry(), outbox: createOutbox(ctx.storage), context: createContextTracker() };
+  const inputs = { registry: createInputRegistry(), outbox: createOutbox(ctx.storage), context: createContextTracker(), runtime: createRuntimeInput(ctx) };
   const discovery = createDiscovery(layer, state, runtime, connection);
   const saveWindow = createWindowSink(ctx, state, runtime.warn);
   let registrations;
@@ -16010,20 +16865,24 @@ async function setup(ctx, runtime) {
           });
         }
       }),
-      ...registerHooks(ctx, state, layer, inputs, saveWindow, connection)
+      ...registerHooks(ctx, state, layer, inputs, saveWindow, connection, fork)
     ], () => connection.close());
   } catch (error) {
     connection.close();
     await closeLayer(layer, runtime.warn);
     throw error;
   }
-  const stopWatching = watchDeletedSessions(ctx, layer, inputs);
+  const stopWatching = watchDeletedSessions(ctx, { ...layer, remove: (sessionID) => {
+    fork.calls.forget(sessionID);
+    return layer.remove(sessionID);
+  } }, inputs);
   return once(async () => {
     connection.close();
     discovery.stop();
     stopWatching();
     await disposeAll(registrations);
     await closeLayer(layer, runtime.warn);
+    await fork.close();
   });
 }
 function createPlugin(runtime) {
