@@ -14,7 +14,7 @@ Owner decision 2026-12-10: Antigravity chats get OpenChamber parity. These rules
   - `handoff.ts`: `isForkRow` in `isTool`.
   - `tooling/plugins/antigravity.ts` (and its test): builds and checks `dist/plugin/openchamber-bridge.js`.
 
-## OpenChamber tools (replaces "OpenChamber's agent tools are not offered to the CLI")
+## OpenChamber tools (replaces "This plugin's own provider does not offer OpenChamber's agent tools to the CLI")
 
 - The CLI gets a stdio MCP server `openchamber` (`src/bridge/main.ts`, from `acp/openchamber-mcp.ts`) that forwards calls to OpenChamber's agent-tool endpoint.
 - The bridge and the extension talk over a loopback HTTP link (`fork/link.ts`): `127.0.0.1`, random port, a random bearer token per plugin instance, handed to the bridge only in its MCP `env`. It starts on the first CLI start.
