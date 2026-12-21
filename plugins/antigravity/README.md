@@ -69,7 +69,7 @@ Normal models keep the names the CLI gives them; the two orchestrators are renam
 - **Gemini Hydrogen**: the faster model, on every plan and the default on free plans. It is the orchestrators' executor. Effort Low to XHigh.
 - **Gemini Helium**: listed by some accounts. The CLI's bundled docs do not describe it yet.
 - **Orchestrator: Carbon plans, Hydrogen executes** (the CLI's Orchestrator (Carbon)): Carbon (High) plans and reviews, Hydrogen (High) executes. No effort levels.
-- **Orchestrator: Neon plans, Hydrogen executes** (the CLI's Orchestrator (Neon)): Neon plans and reviews. The CLI's docs name Hydrogen as the executor only by example, so this pairing is unconfirmed. No effort levels.
+- **Orchestrator: Neon plans, delegates the work** (the CLI's Orchestrator (Neon)): Neon plans and reviews, a faster executor model does the work. The CLI's docs name Hydrogen as that executor only by example. No effort levels.
 
 ## Context size
 

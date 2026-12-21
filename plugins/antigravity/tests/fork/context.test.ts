@@ -170,9 +170,11 @@ test("a synthetic resume prompts the agent once, and context goes out first and 
   expect((await prompts(logPath))[1]).not.toContain("antigravity.adapter");
 
   await fake.fireSession("prompt", { sessionID: SESSION_ID, messageID: "u3" });
-  const changed = [...later, third.reply("a3"), { id: "u3", type: "user", text: "again" }];
-  await turn(fake, model, changed, [...laterMessages, message("a3", "assistant", third.text), message("u3", "user", "again")], [MEMORY_V2]);
+  const run = { id: "r1", type: "shell", command: "git status", exit: 0, output: { output: "clean\n" }, metadata: {} };
+  const changed = [...later, third.reply("a3"), run, { id: "u3", type: "user", text: "again" }];
+  await turn(fake, model, changed, [...laterMessages, message("a3", "assistant", third.text), message("r1", "user", "git status"), message("u3", "user", "again")], [MEMORY_V2]);
   expect((await prompts(logPath))[2]).toContain("Memory two");
+  expect((await prompts(logPath))[2]).toContain("git status");
 });
 
 test("titles come from another provider's model and never from the agent", async () => {
