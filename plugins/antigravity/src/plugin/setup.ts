@@ -173,7 +173,7 @@ async function storedRecords(ctx: PluginContext, sessionID: string): Promise<unk
   }
 }
 
-async function submittedFor(ctx: PluginContext, outbox: Outbox, event: { sessionID: string; messages: readonly RequestMessage[] }, remaining: number): Promise<SubmittedInput | undefined> {
+async function submittedFor(ctx: PluginContext, outbox: Outbox, event: Parameters<RuntimeInput["extend"]>[0] & { messages: readonly RequestMessage[] }, remaining: number, runtime: RuntimeInput): Promise<SubmittedInput | undefined> {
   const { sessionID, messages } = event;
   let pending: readonly string[];
   let outboxFailed = false;
@@ -197,7 +197,7 @@ async function submittedFor(ctx: PluginContext, outbox: Outbox, event: { session
     }
     pending = pending.filter(id => !interrupted.includes(id));
   }
-  const input = submittedInput(messages, records, pending, pageCandidates(messages, records));
+  const input = await runtime.extend(event, submittedInput(messages, records, pending, pageCandidates(messages, records)));
   if (!input) return;
   const background = backgroundDelivery(messages, records, event);
   if (background && outboxFailed) throw new Error("Antigravity could not verify pending messages. Check the conversation before retrying.");
@@ -211,7 +211,7 @@ async function submittedFor(ctx: PluginContext, outbox: Outbox, event: { session
   const submission = { ...input, parts, ...(plan && input.messageIDs.length ? { previousPlan: plan } : {}) };
   const guidance = captureToolGuidance(event);
   return { ...submission, ...(guidance ? { guidance } : {}), continuity: continuity(ctx, {
-    sessionID, input: submission, records: storedList(records) ?? [], messages, remaining, background, instruction,
+    sessionID, input: submission, records: storedList(records) ?? [], messages, remaining, background, instruction, runtimeIDs: runtime.runtimeIDs(input.messageIDs),
   }) };
 }
 
@@ -272,7 +272,7 @@ function registerHooks(ctx: PluginContext, state: ProviderState, layer: SessionL
       if (!state.owned) return;
       const remaining = fillLimit(capWindow(state.offeredWindows.values(), undefined)) - (inputs.context.last(input.sessionID) ?? 0);
       fork.calls.noteTools(input.sessionID, input.tools, input);
-      input.options[INPUT_OPTION] = inputs.registry.offer(input.sessionID, await inputs.runtime.extend(input, await submittedFor(ctx, inputs.outbox, input, remaining)));
+      input.options[INPUT_OPTION] = inputs.registry.offer(input.sessionID, await submittedFor(ctx, inputs.outbox, input, remaining, inputs.runtime));
     }, HOOK_SCOPE),
     () => ctx.session.hook("title", async (input) => {
       if (state.owned) input.result = await generatedTitle(ctx, ctx.location.directory, input) ?? localTitle(input.messages, firstSubmittedText(await storedRecords(ctx, input.sessionID)));

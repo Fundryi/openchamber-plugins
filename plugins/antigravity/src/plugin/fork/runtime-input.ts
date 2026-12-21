@@ -15,6 +15,7 @@ export interface RuntimeInput {
   extend(request: ContextHookInput, submitted: SubmittedInput | undefined): Promise<SubmittedInput | undefined>;
   beforeSend(sessionID: string, messageIDs: readonly string[], conversationID: string | undefined, handOver: HandOver): Promise<Restore>;
   afterSend(messageIDs: readonly string[]): void;
+  runtimeIDs(messageIDs: readonly string[]): readonly string[];
   forget(sessionID: string): Promise<void>;
 }
 
@@ -273,6 +274,7 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
       if (record !== undefined && record.conversation !== null) deliveries.set(messageIDs, { sessionID, record });
       return restore;
     },
+    runtimeIDs: (messageIDs) => pending.get(messageIDs)?.entries.map((entry) => entry.id) ?? [],
     afterSend(messageIDs) {
       const delivery = deliveries.get(messageIDs);
       if (delivery === undefined) return;

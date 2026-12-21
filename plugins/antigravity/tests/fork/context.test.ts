@@ -64,7 +64,7 @@ function message(id: string, role: "user" | "assistant", text: string): Messages
   return { id, role, content: [{ type: "text", text }] };
 }
 
-async function turn(fake: FakeContext, model: Awaited<ReturnType<typeof openModel>>, records: unknown[], messages: Messages, system: string[] = []): Promise<string> {
+async function turn(fake: FakeContext, model: Awaited<ReturnType<typeof openModel>>, records: unknown[], messages: Messages, system: string[] = []): Promise<{ text: string; reply: (id: string) => unknown }> {
   fake.setStoredRecords(SESSION_ID, records);
   const input = await fake.fireSession("context", { sessionID: SESSION_ID, model: MODEL_REF, system: system.map((text) => ({ type: "text" as const, text })), messages, options: {}, agent: "build", tools: {} });
   const token = input.options[INPUT_OPTION];
@@ -73,7 +73,9 @@ async function turn(fake: FakeContext, model: Awaited<ReturnType<typeof openMode
   const reader = stream.getReader();
   const parts: LanguageModelV3StreamPart[] = [];
   for (let next = await reader.read(); !next.done; next = await reader.read()) parts.push(next.value);
-  return parts.flatMap((part) => (part.type === "text-delta" ? [part.delta] : [])).join("");
+  const text = parts.flatMap((part) => (part.type === "text-delta" ? [part.delta] : [])).join("");
+  const native = parts.find((part) => part.type === "finish")?.providerMetadata?.[PROVIDER_ID];
+  return { text, reply: (id) => ({ id, type: "assistant", model: MODEL_REF, native, finish: "stop", content: [{ type: "text", text }] }) };
 }
 
 async function prompts(logPath: string): Promise<string[]> {
@@ -148,7 +150,8 @@ test("a synthetic resume prompts the agent once, and context goes out first and 
     { id: "h1", type: "synthetic", text: "HINDSIGHT" },
   ];
   const messages = [message("u1", "user", "hi"), message("a1", "assistant", "hello"), message("s1", "user", "BACKGROUND RESULT"), message("h1", "user", "HINDSIGHT")];
-  expect(await turn(fake, model, records, messages, [MEMORY_V1])).not.toContain(NO_INPUT_NOTICE);
+  const resumed = await turn(fake, model, records, messages, [MEMORY_V1]);
+  expect(resumed.text).not.toContain(NO_INPUT_NOTICE);
   const [first] = await prompts(logPath);
   expect(first).toContain("BACKGROUND RESULT");
   expect(first).not.toContain("HINDSIGHT");
@@ -156,19 +159,19 @@ test("a synthetic resume prompts the agent once, and context goes out first and 
   expect(first).toContain("antigravity.adapter");
   expect(first).toContain("Do not use your own ask_question tool.");
 
-  expect(await turn(fake, model, records, messages, [MEMORY_V1])).toBe(NO_INPUT_NOTICE);
+  expect((await turn(fake, model, records, messages, [MEMORY_V1])).text).toBe(NO_INPUT_NOTICE);
   expect(await prompts(logPath)).toHaveLength(1);
 
   await fake.fireSession("prompt", { sessionID: SESSION_ID, messageID: "u2" });
-  const later = [...records, { id: "a2", type: "assistant", text: "ok" }, { id: "u2", type: "user", text: "next" }];
-  const laterMessages = [...messages, message("a2", "assistant", "ok"), message("u2", "user", "next")];
-  await turn(fake, model, later, laterMessages, [MEMORY_V1]);
+  const later = [...records, resumed.reply("a2"), { id: "u2", type: "user", text: "next" }];
+  const laterMessages = [...messages, message("a2", "assistant", resumed.text), message("u2", "user", "next")];
+  const third = await turn(fake, model, later, laterMessages, [MEMORY_V1]);
   expect((await prompts(logPath))[1]).not.toContain("Memory one");
   expect((await prompts(logPath))[1]).not.toContain("antigravity.adapter");
 
   await fake.fireSession("prompt", { sessionID: SESSION_ID, messageID: "u3" });
-  const changed = [...later, { id: "a3", type: "assistant", text: "ok" }, { id: "u3", type: "user", text: "again" }];
-  await turn(fake, model, changed, [...laterMessages, message("a3", "assistant", "ok"), message("u3", "user", "again")], [MEMORY_V2]);
+  const changed = [...later, third.reply("a3"), { id: "u3", type: "user", text: "again" }];
+  await turn(fake, model, changed, [...laterMessages, message("a3", "assistant", third.text), message("u3", "user", "again")], [MEMORY_V2]);
   expect((await prompts(logPath))[2]).toContain("Memory two");
 });
 

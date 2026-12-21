@@ -32,6 +32,7 @@ interface Snapshot {
   messages: readonly RequestMessage[];
   input: SubmittedInput;
   remaining: number;
+  runtimeIDs?: readonly string[];
 }
 
 function historicalTurns(prior: readonly unknown[], fresh: boolean) {
@@ -49,7 +50,7 @@ export function continuity(ctx: PluginContext, snapshot: Snapshot): Continuity {
   const key = `continuity:${sessionID}`;
   const marker = randomUUID();
   const { background } = snapshot;
-  const ids = new Set([...input.messageIDs, ...(input.pages ?? []).map(page => page.answer.messageID), ...(background?.ids ?? [])]);
+  const ids = new Set([...input.messageIDs, ...(snapshot.runtimeIDs ?? []), ...(input.pages ?? []).map(page => page.answer.messageID), ...(background?.ids ?? [])]);
   const first = records.findIndex(item => record(item) && typeof item.id === "string" && ids.has(item.id));
   const prior = records.slice(0, first);
   return {
