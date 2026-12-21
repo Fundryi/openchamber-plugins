@@ -9,22 +9,29 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startAgent } from "../../src/plugin/acp/client.js";
 import { openchamberServers } from "../../src/plugin/acp/openchamber-mcp.js";
+import { createCallRegistry } from "../../src/plugin/fork/calls.js";
+import { linkHandler } from "../../src/plugin/fork/index.js";
+import { createLink } from "../../src/plugin/fork/link.js";
 
 const binary = fileURLToPath(new URL("../fixtures/fake-agent.ts", import.meta.url));
 const bridge = fileURLToPath(new URL("../../src/bridge/main.ts", import.meta.url));
-const toolEnv = { OPENCHAMBER_AGENT_TOOL_URL: "http://127.0.0.1:9/api/openchamber/agent-tool", OPENCHAMBER_AGENT_TOOL_TOKEN: "token-1" };
+const toolEnv = {
+  OPENCHAMBER_AGENT_TOOL_URL: "http://127.0.0.1:9/api/openchamber/agent-tool", OPENCHAMBER_AGENT_TOOL_TOKEN: "token-1",
+  OPENCHAMBER_ANTIGRAVITY_LINK_URL: "http://127.0.0.1:8", OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: "link-1",
+};
 
-test("offers the OpenChamber bridge only with the tool connection and a session", () => {
+test("offers the OpenChamber bridge only with the tool connection, the link and a session, and never hands over the tool token", () => {
   const electron = { execPath: "C:/apps/OpenCode.exe", versions: { node: "22", electron: "38" }, bridgePath: "/dist/plugin/openchamber-bridge.js" };
   expect(openchamberServers({}, "ses_1", electron)).toEqual([]);
   expect(openchamberServers({ OPENCHAMBER_AGENT_TOOL_URL: toolEnv.OPENCHAMBER_AGENT_TOOL_URL }, "ses_1", electron)).toEqual([]);
+  expect(openchamberServers({ ...toolEnv, OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: undefined }, "ses_1", electron)).toEqual([]);
   expect(openchamberServers(toolEnv, undefined, electron)).toEqual([]);
   expect(openchamberServers(toolEnv, "ses_1", electron)).toEqual([{
     name: "openchamber", command: "C:/apps/OpenCode.exe", args: ["/dist/plugin/openchamber-bridge.js"],
     env: [
-      { name: "OPENCHAMBER_AGENT_TOOL_URL", value: toolEnv.OPENCHAMBER_AGENT_TOOL_URL },
-      { name: "OPENCHAMBER_AGENT_TOOL_TOKEN", value: "token-1" },
       { name: "OPENCHAMBER_SESSION_ID", value: "ses_1" },
+      { name: "OPENCHAMBER_ANTIGRAVITY_LINK_URL", value: "http://127.0.0.1:8" },
+      { name: "OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN", value: "link-1" },
       { name: "ELECTRON_RUN_AS_NODE", value: "1" },
     ],
   }]);
@@ -52,7 +59,7 @@ test.skipIf(process.platform === "win32")("new and resumed sessions carry the br
       expect(record.params.mcpServers).toHaveLength(1);
       expect(server.name).toBe("openchamber");
       expect(server.args[0]).toEndWith("openchamber-bridge.js");
-      expect(server.env).toContainEqual({ name: "OPENCHAMBER_AGENT_TOOL_TOKEN", value: "token-1" });
+      expect(JSON.stringify(server.env)).not.toContain("token-1");
       expect(server.env).toContainEqual({ name: "OPENCHAMBER_SESSION_ID", value: "ses_1" });
     }
     expect(requests[2].params.mcpServers).toEqual([]);
@@ -77,7 +84,9 @@ test("the bridge lists OpenChamber's tools and posts calls to the agent-tool end
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/openchamber/agent-tool`;
-  const child = spawn(process.execPath, [bridge], { env: { ...process.env, OPENCHAMBER_AGENT_TOOL_URL: url, OPENCHAMBER_AGENT_TOOL_TOKEN: "token-1", OPENCHAMBER_SESSION_ID: "ses_1" }, stdio: ["pipe", "pipe", "inherit"] });
+  const handler = linkHandler(createCallRegistry(), { assert: async () => {} }, { url, token: "token-1" });
+  const link = createLink((route, body, signal) => route === "/begin" ? Promise.resolve({}) : handler(route, body, signal));
+  const child = spawn(process.execPath, [bridge], { env: { ...process.env, ...(await link.env()), OPENCHAMBER_SESSION_ID: "ses_1" }, stdio: ["pipe", "pipe", "inherit"] });
   const replies = new Map<number, (message: { result?: { tools?: { name: string; inputSchema: unknown }[]; content?: { text: string }[]; isError?: boolean; protocolVersion?: string } }) => void>();
   createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line);
@@ -119,6 +128,7 @@ test("the bridge lists OpenChamber's tools and posts calls to the agent-tool end
     expect(received).toHaveLength(2);
   } finally {
     child.kill();
+    await link.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

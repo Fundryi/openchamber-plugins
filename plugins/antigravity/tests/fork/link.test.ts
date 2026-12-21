@@ -45,12 +45,12 @@ test("the bridge posts with the CLI's call id, reports its text, hides tools and
       asked.push(input);
       if (answer === "correct") throw { _tag: "Tool.Error", error: { _tag: "Permission.CorrectedError", feedback: "use the other key" } };
     },
-  }));
+  }, { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/t`, token: "t" }));
   calls.turn("ses_1", "build");
   calls.noteTools("ses_1", { openchamber_render: {}, openchamber_notify: {}, openchamber_secret: {}, openchamber_report: {}, read: {} });
   const env = await link.env();
   const child = spawn(process.execPath, [bridge], {
-    env: { ...process.env, ...env, OPENCHAMBER_AGENT_TOOL_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/t`, OPENCHAMBER_AGENT_TOOL_TOKEN: "t", OPENCHAMBER_SESSION_ID: "ses_1" },
+    env: { ...process.env, ...env, OPENCHAMBER_SESSION_ID: "ses_1" },
     stdio: ["pipe", "pipe", "inherit"],
   });
   const rpc = createRpc(child);
@@ -95,7 +95,7 @@ test("the bridge posts with the CLI's call id, reports its text, hides tools and
 
 test("without an answer from the link the bridge lists the default tools and runs none", async () => {
   const child = spawn(process.execPath, [bridge], {
-    env: { ...process.env, OPENCHAMBER_ANTIGRAVITY_LINK_URL: "http://127.0.0.1:9", OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: "x", OPENCHAMBER_AGENT_TOOL_URL: "http://127.0.0.1:9/t", OPENCHAMBER_AGENT_TOOL_TOKEN: "t", OPENCHAMBER_SESSION_ID: "ses_1" },
+    env: { ...process.env, OPENCHAMBER_ANTIGRAVITY_LINK_URL: "http://127.0.0.1:9", OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: "x", OPENCHAMBER_SESSION_ID: "ses_1" },
     stdio: ["pipe", "pipe", "inherit"],
   });
   const rpc = createRpc(child);

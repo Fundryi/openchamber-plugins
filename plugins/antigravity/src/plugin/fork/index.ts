@@ -13,6 +13,7 @@ export interface Fork {
 }
 
 type Permission = Pick<PluginContext["permission"], "assert">;
+export interface ToolEndpoint { readonly url?: string | undefined; readonly token?: string | undefined }
 
 const CARD_UNATTACHED = "Could not attach the card to this chat; try again.";
 const CARD_AMBIGUOUS = "Ask for one secret at a time.";
@@ -31,9 +32,23 @@ function declined(error: unknown): string {
   return "The user declined to run this command.";
 }
 
-export function linkHandler(calls: CallRegistry, permission: Permission): LinkHandler {
+async function forward(endpoint: ToolEndpoint, body: object, signal: AbortSignal): Promise<Record<string, unknown>> {
+  if (!endpoint.url || !endpoint.token) return {};
+  try {
+    const response = await fetch(endpoint.url, { method: "POST", headers: { authorization: `Bearer ${endpoint.token}`, "content-type": "application/json" }, body: JSON.stringify(body), signal });
+    return { status: response.status, text: (await response.text()).trim() };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export function linkHandler(calls: CallRegistry, permission: Permission, endpoint: ToolEndpoint = {}): LinkHandler {
   return async (route, body, signal) => {
     const sessionID = typeof body.sessionID === "string" ? body.sessionID : undefined;
+    if (route === "/call") {
+      if (!sessionID || typeof body.callID !== "string" || typeof body.tool !== "string") return {};
+      return forward(endpoint, { input: body.input, sessionID, callID: body.callID, tool: body.tool }, signal);
+    }
     if (route === "/tools") {
       const names = Array.isArray(body.names) ? body.names.filter((name): name is string => typeof name === "string") : [];
       return { tools: sessionID ? calls.allowedTools(sessionID, names) : [] };
@@ -63,9 +78,9 @@ export function linkHandler(calls: CallRegistry, permission: Permission): LinkHa
   };
 }
 
-export function createFork(ctx: Pick<PluginContext, "permission">): Fork {
+export function createFork(ctx: Pick<PluginContext, "permission">, endpoint: ToolEndpoint = {}): Fork {
   const calls = createCallRegistry();
-  const link = createLink(linkHandler(calls, ctx.permission));
+  const link = createLink(linkHandler(calls, ctx.permission, endpoint));
   return {
     calls,
     env: () => link.env().catch(() => ({})),

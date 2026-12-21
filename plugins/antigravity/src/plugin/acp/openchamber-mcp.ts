@@ -17,14 +17,10 @@ const defaultRuntime = (): BridgeRuntime => ({
 });
 
 export function openchamberServers(env: Readonly<Record<string, string | undefined>>, sessionID: string | undefined, runtime: BridgeRuntime = defaultRuntime()): McpServerStdio[] {
-  const url = env.OPENCHAMBER_AGENT_TOOL_URL;
-  const token = env.OPENCHAMBER_AGENT_TOOL_TOKEN;
-  if (!url || !token || !sessionID) return [];
+  if (!env.OPENCHAMBER_AGENT_TOOL_URL || !env.OPENCHAMBER_AGENT_TOOL_TOKEN || !env.OPENCHAMBER_ANTIGRAVITY_LINK_URL || !env.OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN || !sessionID) return [];
   const electron = runtime.versions.electron !== undefined;
   const command = electron || runtime.versions.bun === undefined ? runtime.execPath : "node";
   const values: Record<string, string | undefined> = {
-    OPENCHAMBER_AGENT_TOOL_URL: url,
-    OPENCHAMBER_AGENT_TOOL_TOKEN: token,
     OPENCHAMBER_SESSION_ID: sessionID,
     OPENCHAMBER_ANTIGRAVITY_LINK_URL: env.OPENCHAMBER_ANTIGRAVITY_LINK_URL,
     OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: env.OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN,

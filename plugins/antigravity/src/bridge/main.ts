@@ -18,8 +18,6 @@ type Envelope = { schemaVersion: 1; ok: boolean; action: string; data?: unknown;
 
 const tools = (catalog as readonly ToolEntry[]).filter((tool) => tool.name !== "openchamber_render");
 const PROTOCOL_VERSION = "2025-06-18";
-const url = process.env.OPENCHAMBER_AGENT_TOOL_URL;
-const token = process.env.OPENCHAMBER_AGENT_TOOL_TOKEN;
 const sessionID = process.env.OPENCHAMBER_SESSION_ID;
 const linkUrl = process.env.OPENCHAMBER_ANTIGRAVITY_LINK_URL;
 const linkToken = process.env.OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN;
@@ -124,7 +122,7 @@ async function callTool(name: unknown, input: unknown, signal: AbortSignal): Pro
   const prepared = prepare(tool, input);
   if ("error" in prepared) return result(prepared.error);
   const { args } = prepared;
-  if (!url || !token || !sessionID) return result(failure(args.action, { message: "OpenChamber managed tool connection is unavailable" }));
+  if (!linked || !sessionID) return result(failure(args.action, { message: "OpenChamber managed tool connection is unavailable" }));
   if (args.action === "render.page") return result(failure(args.action, { message: PAGES_REFUSED, kind: "usage" }));
   const card = args.action === "secret.request" || args.action === "secret.run" || (args.action === "secret.forget" && (args.saved === true || args.saved === "true"));
   const deadline = card ? AbortSignal.any([signal, AbortSignal.timeout(CARD_DEADLINE_MS)]) : signal;
@@ -143,7 +141,9 @@ async function callTool(name: unknown, input: unknown, signal: AbortSignal): Pro
 
 async function postCall(tool: ToolEntry, args: Args, callID: string, signal: AbortSignal): Promise<{ text: string; ok: boolean }> {
   try {
-    const response = await post(url ?? "", token, JSON.stringify({ input: args, sessionID, callID, tool: tool.name }), signal);
+    const response = await ask("/call", { input: args, callID, tool: tool.name }, signal, undefined);
+    if (typeof response?.error === "string") return result(failure(args.action, { message: response.error, kind: "runtime" }));
+    if (typeof response?.text !== "string" || typeof response.status !== "number") return result(failure(args.action, { message: "OpenChamber managed tool connection is unavailable", kind: "runtime" }));
     const parsed = parseJson(response.text);
     if (isRecord(parsed) && parsed.schemaVersion === 1 && typeof parsed.ok === "boolean" && typeof parsed.action === "string") return { text: response.text, ok: parsed.ok };
     return result(failure(args.action, {

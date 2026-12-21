@@ -405,7 +405,7 @@ async function setup(ctx: PluginContext, runtime: PluginRuntime): Promise<(() =>
     ...((await ctx.agent.get({ agentID, location: { directory: ctx.location.directory } })).data.permissions ?? []),
     ...((await ctx.session.get({ sessionID })).permissions ?? []),
   ];
-  const fork = createFork(ctx);
+  const fork = createFork(ctx, { url: runtime.env.OPENCHAMBER_AGENT_TOOL_URL, token: runtime.env.OPENCHAMBER_AGENT_TOOL_TOKEN });
   const layer = createSessionLayer({
     warn: runtime.warn,
     readOnly: async (agent, sessionID) => isReadOnly(await rules(agent, sessionID)),
