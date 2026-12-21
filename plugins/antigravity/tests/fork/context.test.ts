@@ -41,6 +41,7 @@ afterEach(async () => {
 async function start(options: { agentMode?: string; seed?: Parameters<typeof createFakeContext>[0]["seed"] } = {}): Promise<{ fake: FakeContext; logPath: string }> {
   const logPath = join(dir, "agent.log");
   const fake = createFakeContext({ directory: dir, seed: options.seed ?? { models: CACHE } });
+  if (options.seed) fake.integration.seedConnection({ type: "credential", id: "existing", label: "Existing", method: "external" });
   const cleanup = await createPlugin({
     env: { PATH: process.env.PATH, OPENCODE_ANTIGRAVITY_PATH: FIXTURE, FAKE_AGY_LOG: logPath, FAKE_AGY_STATE: join(dir, "sessions.json"), ...(options.agentMode ? { FAKE_AGY_MODE: options.agentMode } : {}) },
     platform: process.platform,
@@ -240,6 +241,7 @@ test.each([
   const messages = [...cutRecords.map(asMessage), message("a1", "assistant", cut.text), ...after.map(asMessage)];
   const continued = await turn(fake, model, records, messages, [MEMORY_V1]);
 
+  expect((await readFile(logPath, "utf8")).includes('"session/resume"')).toBe(restart);
   const sent = await prompts(logPath);
   expect(sent).toHaveLength(2);
   const [before, now] = sent.map((prompt) => (JSON.parse(prompt) as { sessionId: string }).sessionId);
