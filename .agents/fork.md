@@ -12,7 +12,7 @@ Owner decision 2026-12-10: Antigravity chats get OpenChamber parity. These rules
   - `language-model.ts`: `Dependencies.renderer` (gets upstream's `nativePlan`), the `beforeSend` conversation id, `afterSend`, `beforeSend` runs on every turn once `afterSend` is wired, and `NothingToSend` rendered as the no-input notice.
   - `setup.ts`: creates the fork with OpenChamber's agent-tool URL and token and `runtime`; passes the link env to the CLI; wires `renderer`, `beforeSend` and `afterSend`; in the scoped `context` hook notes the offered tools; `submittedFor` runs `runtime.extend` and passes `runtimeIDs` to `continuity`; the `title` hook tries `generatedTitle` before `localTitle`; a retired session is forgotten in `calls`, a deleted one in `runtime`; cleanup closes the link.
   - `continuity/turn.ts`: `Snapshot.runtimeIDs` joins the delivered ids.
-  - `catalog.ts`: `pickerName` (`fork/models.ts`) names the six known models in the picker.
+  - `catalog.ts`: `pickerName` (`fork/models.ts`) renames the two orchestrators in the picker.
   - `tooling/plugins/antigravity.ts` (and its test): builds and checks `dist/plugin/openchamber-bridge.js`.
 - Version: upstream major.minor, patch = upstream patch x 100 + `FORK_REVISION`. `FORK_REVISION` restarts at 1 on each new upstream patch (0.2.3 gives 0.2.301).
 - Hosts whose OpenCode stream offers native tool settlement get upstream's own bridge and no `openchamber` stdio server. Only the path without it is tested against the owner's host; the other path is covered by upstream's tests only.
@@ -74,4 +74,4 @@ Code: `src/plugin/fork/runtime-input.ts`, `src/plugin/fork/title.ts`. Test: `tes
 
 ## Model names
 
-- `fork/models.ts` gives the six known models picker names that say what they are, orchestrators as "<planner> plans, Hydrogen executes". Unknown ids keep the CLI's name. The README section "The models in the picker" explains them; Helium's role and the Neon orchestrator's executor are unconfirmed in the CLI's own sources.
+- `fork/models.ts` renames the two orchestrators to "Orchestrator: <planner> plans, Hydrogen executes". Every other model keeps the CLI's name. The README section "The models in the picker" explains them; Helium's role and the Neon orchestrator's executor are unconfirmed in the CLI's own sources.

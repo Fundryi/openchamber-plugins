@@ -62,12 +62,14 @@ Orchestrator models pair two models in one conversation. The planner named in br
 
 A normal model does the whole turn itself. An orchestrator runs plan-and-execute: a planner model plans and reviews, an executor model does the searches, edits and runs. The CLI's own `/model` lets you change each role; over OpenChamber you get the pairing the CLI lists.
 
-- **Gemini 4 Neon (flagship)**: Google's flagship reasoning model. Paid plans. Effort Low to XHigh.
-- **Gemini 4 Carbon (frontier)**: frontier Gemini model on paid plans. Effort Low to High.
-- **Gemini 4 Hydrogen (fast, every plan)**: the faster model, on every plan and the default on free plans. It is the orchestrators' executor. Effort Low to XHigh.
+Normal models keep the names the CLI gives them; the two orchestrators are renamed to show the pairing.
+
+- **Gemini Neon**: Google's flagship reasoning model. Paid plans. Effort Low to XHigh.
+- **Gemini Carbon**: frontier Gemini model on paid plans. Effort Low to High.
+- **Gemini Hydrogen**: the faster model, on every plan and the default on free plans. It is the orchestrators' executor. Effort Low to XHigh.
 - **Gemini Helium**: listed by some accounts. The CLI's bundled docs do not describe it yet.
-- **Orchestrator: Carbon plans, Hydrogen executes**: Carbon (High) plans and reviews, Hydrogen (High) executes. No effort levels.
-- **Orchestrator: Neon plans, Hydrogen executes**: Neon plans and reviews. The CLI's docs name Hydrogen as the executor only by example, so this pairing is unconfirmed. No effort levels.
+- **Orchestrator: Carbon plans, Hydrogen executes** (the CLI's Orchestrator (Carbon)): Carbon (High) plans and reviews, Hydrogen (High) executes. No effort levels.
+- **Orchestrator: Neon plans, Hydrogen executes** (the CLI's Orchestrator (Neon)): Neon plans and reviews. The CLI's docs name Hydrogen as the executor only by example, so this pairing is unconfirmed. No effort levels.
 
 ## Context size
 
