@@ -1,0 +1,116 @@
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
+import { createRenderer, formatToolResult, type Renderer } from "../language-model.js";
+import type { AgentUpdate, ToolCallReport } from "../types.js";
+import { toolNameForKind } from "../tool-name.js";
+import type { CallRegistry } from "./calls.js";
+import { isOpenChamberServer, TODO_TOOL } from "./names.js";
+
+const MCP_PREFIX = /^MCP Tool [^\n]*\n/;
+
+type Status = "completed" | "failed" | "incomplete";
+type Mode = { readonly type: "openchamber"; readonly tool: string; readonly args: unknown } | { readonly type: "todo" } | { readonly type: "plain" };
+interface Entry { report: ToolCallReport; mode?: Mode | undefined; started?: string; settled: boolean }
+interface TodoItem { readonly content: string; readonly status: "pending" | "in_progress" | "completed" | "cancelled" }
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function todoStatus(value: unknown): TodoItem["status"] {
+  const text = typeof value === "string" ? value.toLowerCase().replace(/[\s-]+/g, "_") : "";
+  if (["done", "completed", "complete", "finished", "success", "succeeded"].includes(text)) return "completed";
+  if (["in_progress", "active", "running", "current", "doing", "started"].includes(text)) return "in_progress";
+  if (["cancelled", "canceled", "skipped", "failed", "abandoned"].includes(text)) return "cancelled";
+  return "pending";
+}
+
+function todosFrom(items: unknown, field: "title" | "content"): TodoItem[] {
+  if (!Array.isArray(items)) return [];
+  return items.flatMap((item) => {
+    const entry = record(item);
+    const content = entry?.[field] ?? entry?.content ?? entry?.title ?? entry?.description;
+    return typeof content === "string" && content.trim() ? [{ content: content.trim(), status: todoStatus(entry?.status) }] : [];
+  });
+}
+
+function todoSummary(todos: readonly TodoItem[]): string {
+  if (!todos.length) return "Todos cleared";
+  const done = todos.filter((todo) => todo.status === "completed").length;
+  const active = todos.filter((todo) => todo.status === "in_progress").map((todo) => JSON.stringify(todo.content));
+  return `Todos updated: ${done}/${todos.length} completed${active.length ? `. In progress: ${active.join(", ")}` : ""}`;
+}
+
+function modeOf(report: ToolCallReport, todos: boolean, final = false): Mode | undefined {
+  const input = record(report.rawInput);
+  const mcp = report.name === "call_mcp_tool" || (input !== undefined && ("ServerName" in input || "ToolName" in input));
+  const named = typeof input?.ServerName === "string" && typeof input.ToolName === "string";
+  if (mcp && !final && (!named || (isOpenChamberServer(input?.ServerName) && !("Arguments" in input!)))) return undefined;
+  if (input && isOpenChamberServer(input.ServerName) && typeof input.ToolName === "string") return { type: "openchamber", tool: input.ToolName, args: input.Arguments ?? {} };
+  if (todos && report.name === "update_steps" && Array.isArray(input?.steps)) return { type: "todo" };
+  if (report.rawInput !== undefined) return { type: "plain" };
+  return undefined;
+}
+
+export function createRowsRenderer(options: { readonly directory?: string; readonly sessionID: string; readonly calls: CallRegistry; readonly nativePlan: boolean }): Renderer {
+  const { directory, sessionID, calls, nativePlan } = options;
+  const entries = new Map<string, Entry>();
+  const prose = createRenderer(directory, nativePlan);
+  const close = (): LanguageModelV3StreamPart[] => prose.closeText();
+  const call = (entry: Entry): LanguageModelV3StreamPart => {
+    const mode = entry.mode;
+    const id = entry.report.toolCallId;
+    if (mode?.type === "openchamber") return { type: "tool-call", toolCallId: id, toolName: mode.tool, input: JSON.stringify(mode.args), providerExecuted: true };
+    if (mode?.type === "todo") return { type: "tool-call", toolCallId: id, toolName: TODO_TOOL, input: JSON.stringify({ todos: todosFrom(record(entry.report.rawInput)?.steps, "title") }), providerExecuted: true };
+    return createRenderer(directory).push({ kind: "tool-call", call: { ...entry.report, content: [], status: "completed" } }).find((part) => part.type === "tool-call")!;
+  };
+  const result = (entry: Entry, status: Status): LanguageModelV3StreamPart => {
+    const mode = entry.mode;
+    const id = entry.report.toolCallId;
+    const name = entry.started!;
+    if (mode?.type === "openchamber") {
+      const reported = calls.result(sessionID, id);
+      calls.settle(sessionID, id);
+      const fallback = (entry.report.content ?? []).flatMap((item) => item.type === "text" ? [item.text] : []).join("\n").replace(MCP_PREFIX, "");
+      const text = reported?.text ?? (fallback || formatToolResult({ ...entry.report, toolName: name }, status, directory));
+      return { type: "tool-result", toolCallId: id, toolName: name, result: text, isError: reported ? !reported.ok : status !== "completed" };
+    }
+    if (mode?.type === "todo") {
+      const todos = todosFrom(record(entry.report.rawInput)?.steps, "title");
+      return { type: "tool-result", toolCallId: id, toolName: name, result: status === "completed" ? todoSummary(todos) : formatToolResult({ ...entry.report, toolName: name }, status, directory), isError: status !== "completed" };
+    }
+    return { type: "tool-result", toolCallId: id, toolName: name, result: formatToolResult({ ...entry.report, toolName: toolNameForKind(entry.report.kind) }, status, directory), isError: status !== "completed" };
+  };
+  const start = (entry: Entry): LanguageModelV3StreamPart[] => {
+    const part = call(entry);
+    entry.started = (part as { toolName: string }).toolName;
+    if (entry.mode?.type === "openchamber") calls.add(sessionID, entry.report.toolCallId, entry.mode.tool, entry.mode.args);
+    return [...close(), part];
+  };
+  const settle = (entry: Entry, status: Status): LanguageModelV3StreamPart[] => {
+    entry.mode ??= modeOf(entry.report, nativePlan, true) ?? { type: "plain" };
+    const parts = entry.started ? [...close()] : start(entry);
+    entry.settled = true;
+    return [...parts, result(entry, status)];
+  };
+  return {
+    closeText: close,
+    push(update: AgentUpdate) {
+      if (update.kind === "message" || update.kind === "thought" || update.kind === "plan") return prose.push(update);
+      const report = update.call;
+      let entry = entries.get(report.toolCallId);
+      if (!entry) entries.set(report.toolCallId, entry = { report, settled: false });
+      else if (!entry.settled) entry.report = { ...entry.report, ...report };
+      if (entry.settled) return [];
+      if (report.status === "completed" || report.status === "failed") return settle(entry, report.status);
+      if (entry.started) return [];
+      entry.mode ??= modeOf(entry.report, nativePlan);
+      if (entry.mode?.type === "openchamber" || (entry.mode && entry.report.status === "in_progress")) return start(entry);
+      return [];
+    },
+    end() {
+      const parts = close();
+      for (const entry of entries.values()) if (!entry.settled) parts.push(...settle(entry, "incomplete"));
+      return parts;
+    },
+  };
+}

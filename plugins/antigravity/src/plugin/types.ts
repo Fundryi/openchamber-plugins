@@ -88,8 +88,8 @@ export interface AgentConnection {
   readonly canRebind?: boolean;
   advertisedMode?(sessionId: string): boolean;
   readonly closed: Promise<void>;
-  newSession(cwd: string, server?: McpServerHttp & { type: "http" }): Promise<AgentSession>;
-  resumeSession(sessionId: string, cwd: string, server?: McpServerHttp & { type: "http" }): Promise<AgentSession>;
+  newSession(cwd: string, server?: McpServerHttp & { type: "http" }, ownerSessionID?: string): Promise<AgentSession>;
+  resumeSession(sessionId: string, cwd: string, server?: McpServerHttp & { type: "http" }, ownerSessionID?: string): Promise<AgentSession>;
   selectMode?(sessionId: string, agent: string, readOnly: boolean): Promise<void>;
   setModel(sessionId: string, modelId: string): Promise<void>;
   closeSession(sessionId: string, reason?: "rebind"): Promise<void>;
@@ -158,7 +158,8 @@ export interface TurnObserver {
    * A rejection stops the turn. The returned function restores the outbox only if mode confirmation
    * fails before the first prompt is submitted.
    */
-  beforePrompt(): Promise<void | (() => Promise<void>)>;
+  beforePrompt(conversationID?: string): Promise<void | (() => Promise<void>)>;
+  onDispatched?(): void;
   onSteer?(send: (text: string) => boolean, eligible: () => boolean, verify: () => Promise<boolean>, record: (messageID: string, text: string) => Promise<void>, remaining: number): () => void;
   drainSteers?(): Promise<void>;
   claimPages?(signal: AbortSignal): Promise<readonly PromptPart[]>;

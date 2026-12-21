@@ -925,6 +925,26 @@ test("a relay is cancelled when the connection did not advertise HTTP", async ()
   }
 });
 
+test("without the native bridge an OpenChamber stdio call goes to permission planning and other MCP calls are cancelled", async () => {
+  const { layer, connections, permit, checks } = setup();
+  await layer.listModels();
+  const connection = connections[0]!;
+  Object.assign(connection, { supportsHttp: true });
+  const turn = layer.run(request("a"), observer(), signal());
+  try {
+    await tick();
+    expect(await permit(relayPermission("acp-2", "other"))).toEqual({ outcome: { outcome: "cancelled" } });
+    expect(checks).toEqual([]);
+    expect(await permit(relayPermission("acp-2", "openchamber_63affac7"))).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+    expect(checks).toHaveLength(1);
+    connection.prompts[0]!.response.resolve(result);
+    await turn;
+  } finally {
+    void turn.catch(() => {});
+    await layer.close();
+  }
+});
+
 test("a subsequent turn without rebind refuses the previous relay", async () => {
   const { layer, connections, permit, checks } = setup();
   await layer.listModels();

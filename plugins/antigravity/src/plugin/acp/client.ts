@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { AgentFailure, type AgentConnection, type AgentSession, type AgentUpdate, type PromptPart, type ToolCallContent, type ToolCallReport } from "../types.js";
 import { childEnvironment } from "./child-env.js";
 import { isExecutablePathAbsolute } from "./binary.js";
+import { openchamberServers } from "./openchamber-mcp.js";
 import { classifyFailure, EXITED_HINT, NOT_FOUND_HINT, UNRESPONSIVE_HINT } from "./failure.js";
 import { processSpawnOptions, terminateTree } from "./process-tree.js";
 import { createModes } from "./modes.js";
@@ -300,13 +301,13 @@ async function connectChild(child: ChildProcessWithoutNullStreams, options: Star
     canRebind: supportsHttp && Boolean(sessions?.resume && sessions.close),
     advertisedMode: (sessionId) => selectors.get(sessionId)?.advertised === true,
     closed,
-    newSession: async (cwd, server) => {
-      const result = await call(agent.request("session/new", { cwd, mcpServers: supportsHttp && server ? [server] : [] }));
+    newSession: async (cwd, server, ownerSessionID) => {
+      const result = await call(agent.request("session/new", { cwd, mcpServers: supportsHttp && server ? [server] : openchamberServers(options.env, ownerSessionID) }));
       selectors.set(result.sessionId, createModes(result));
       return sessionOf(result.sessionId, result);
     },
-    resumeSession: async (sessionId, cwd, server) => {
-      const result = await call(agent.request("session/resume", { sessionId, cwd, mcpServers: supportsHttp && server ? [server] : [] }));
+    resumeSession: async (sessionId, cwd, server, ownerSessionID) => {
+      const result = await call(agent.request("session/resume", { sessionId, cwd, mcpServers: supportsHttp && server ? [server] : openchamberServers(options.env, ownerSessionID) }));
       selectors.set(sessionId, createModes(result, selectors.get(sessionId)?.advertised));
       return sessionOf(sessionId, result);
     },

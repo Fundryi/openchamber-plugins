@@ -4,6 +4,7 @@ import { AgentFailure } from "../types.js";
 import { chooseOption, warnRelayRefusal } from "./permission.js";
 import { createBridge, type Bridge } from "../bridge/index.js";
 import { ModeLost } from "./modes.js";
+import { isOpenChamberServer } from "../fork/names.js";
 import { accountChangePending, accountInvalidationVersion, conversationRevision } from "../conversation-store.js";
 
 const DEFAULT_CANCEL_DEADLINE_MS = 10_000;
@@ -47,6 +48,7 @@ function relayDecision(request: RequestPermissionRequest, conversation: Conversa
   const named = call.name === "call_mcp_tool";
   if (!raw || typeof raw !== "object") return named ? "cancel" : undefined;
   if (!named && !("ServerName" in raw) && !("ToolName" in raw)) return undefined;
+  if (!conversation.bridge && "ServerName" in raw && isOpenChamberServer(raw.ServerName)) return undefined;
   if (!named || call.kind !== "execute" || call.locations?.length || !conversation.connection.supportsHttp) return "cancel";
   if (Object.keys(raw).length !== 3
     || !("ServerName" in raw) || typeof raw.ServerName !== "string"
@@ -382,7 +384,7 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
     let state: ConversationState = "fresh";
     if (saved && connection.supportsResume !== false) {
       try {
-        session = await control(connection, () => connection.resumeSession(saved, options.directory, bridge?.server));
+        session = await control(connection, () => connection.resumeSession(saved, options.directory, bridge?.server, sessionID));
         state = "resumed";
       } catch (error) {
         if (rebindID || isUnresponsive(error)) throw error;
@@ -407,7 +409,7 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
       }
     }
     if (!session) {
-      session = await control(connection, () => connection.newSession(options.directory, bridge?.server));
+      session = await control(connection, () => connection.newSession(options.directory, bridge?.server, sessionID));
       if (!valid(sessionID, generation) || connecting !== connectionPromise) {
         void closeSession(connection, session.sessionId).catch(() => {});
         throw abortError();
@@ -569,9 +571,9 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
       const { conversation, state } = await openConversation(request.sessionID, generation, bridge, rotate?.sessionId, rotate ? { value: rotate.accountGeneration } : undefined);
       return await promptConversation(request, {
         ...observer,
-        beforePrompt() {
+        beforePrompt(conversationID) {
           deliveryStarted = true;
-          return observer.beforePrompt();
+          return observer.beforePrompt(conversationID);
         },
       }, signal, generation, conversation, state, (active) => {
         ready = active;
@@ -671,7 +673,7 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
       await confirmMode();
       if (controller.signal.aborted) throw turn.stopped?.error ?? abortError();
       await requireAccount(request.sessionID, generation, conversation.accountGeneration);
-      const restore = await observer.beforePrompt();
+      const restore = await observer.beforePrompt(conversation.sessionId);
       if (controller.signal.aborted) throw turn.stopped?.error ?? abortError();
       let parts = request.prompt;
       let result: TurnResult | undefined;
@@ -761,6 +763,7 @@ export function createSessionLayer(options: SessionLayerOptions, timing: { cance
             observer.onUpdate(update);
           },
         }));
+        if (!result) observer.onDispatched?.();
         const current = await waitForPrompt(prompt, conversation, turn);
         setReady(false);
         await drainSteering();

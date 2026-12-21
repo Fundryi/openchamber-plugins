@@ -10,6 +10,9 @@ import { createConversationStore } from "./conversation-store.js";
 import { continuity, forgetCheckpoint } from "./continuity/turn.js";
 import { capWindow, createContextTracker, DEFAULT_CONTEXT_WINDOW, fillLimit, isUsableWindow, parseStoredWindows, reportedContextTokens } from "./context-window.js";
 import type { Plugin, PluginContext, ProviderEditor, Registration } from "./host.js";
+import { createFork, type Fork } from "./fork/index.js";
+import { createRuntimeInput, type RuntimeInput } from "./fork/runtime-input.js";
+import { generatedTitle } from "./fork/title.js";
 import { handoff } from "./handoff.js";
 import { AGENT_HEADER, createLanguageModel, INPUT_OPTION, KIND_HEADER } from "./language-model.js";
 import { LOG_PREFIX, startModelDiscovery, type ModelDiscovery } from "./model-discovery.js";
@@ -60,6 +63,7 @@ interface InputState {
   readonly registry: InputRegistry;
   readonly outbox: Outbox;
   readonly context: ReturnType<typeof createContextTracker>;
+  readonly runtime: RuntimeInput;
 }
 
 interface Discovery {
@@ -220,7 +224,7 @@ async function recordHandover(outbox: Outbox, sessionID: string, messageIDs: rea
   }
 }
 
-function registerHooks(ctx: PluginContext, state: ProviderState, layer: SessionLayer, inputs: InputState, saveWindow: ReturnType<typeof createWindowSink>, connection: ProviderConnection, pageAnswers: ReturnType<typeof createPageAnswers>, canShowTodos: (agent: string, sessionID: string) => Promise<boolean>): RegistrationStep[] {
+function registerHooks(ctx: PluginContext, state: ProviderState, layer: SessionLayer, inputs: InputState, saveWindow: ReturnType<typeof createWindowSink>, connection: ProviderConnection, pageAnswers: ReturnType<typeof createPageAnswers>, canShowTodos: (agent: string, sessionID: string) => Promise<boolean>, fork: Fork): RegistrationStep[] {
   return [
     () => ctx.aisdk.hook("sdk", (input) => {
       if (!state.owned || input.package !== SDK_PACKAGE) return;
@@ -231,7 +235,9 @@ function registerHooks(ctx: PluginContext, state: ProviderState, layer: SessionL
           directory: ctx.location.directory,
           groups: () => state.groups,
           takeInput: (token, sessionID) => inputs.registry.take(token, sessionID),
-          beforeSend: (sessionID, messageIDs) => recordHandover(inputs.outbox, sessionID, messageIDs),
+          beforeSend: (sessionID, messageIDs, conversationID) => inputs.runtime.beforeSend(sessionID, messageIDs, conversationID, () => messageIDs.length ? recordHandover(inputs.outbox, sessionID, messageIDs) : Promise.resolve()),
+          afterSend: (messageIDs) => { inputs.runtime.afterSend(messageIDs); },
+          renderer: fork.renderer,
           steering: {
             owned: () => state.owned,
             pending: (sessionID) => inputs.outbox.pending(sessionID),
@@ -265,10 +271,11 @@ function registerHooks(ctx: PluginContext, state: ProviderState, layer: SessionL
     () => ctx.session.hook("context", async (input) => {
       if (!state.owned) return;
       const remaining = fillLimit(capWindow(state.offeredWindows.values(), undefined)) - (inputs.context.last(input.sessionID) ?? 0);
-      input.options[INPUT_OPTION] = inputs.registry.offer(input.sessionID, await submittedFor(ctx, inputs.outbox, input, remaining));
+      fork.calls.noteTools(input.sessionID, input.tools, input);
+      input.options[INPUT_OPTION] = inputs.registry.offer(input.sessionID, await inputs.runtime.extend(input, await submittedFor(ctx, inputs.outbox, input, remaining)));
     }, HOOK_SCOPE),
     () => ctx.session.hook("title", async (input) => {
-      if (state.owned) input.result = localTitle(input.messages, firstSubmittedText(await storedRecords(ctx, input.sessionID)));
+      if (state.owned) input.result = await generatedTitle(ctx, ctx.location.directory, input) ?? localTitle(input.messages, firstSubmittedText(await storedRecords(ctx, input.sessionID)));
     }, HOOK_SCOPE),
     () => ctx.session.hook("compaction", (input) => {
       if (state.owned) input.result = { summary: localCompactionSummary(input.messages) };
@@ -299,6 +306,7 @@ async function retireSessions(events: AsyncIterator<{ readonly type: string; rea
     void quietly(() => layer.remove(sessionID));
     if (next.value.type === SESSION_DELETED) {
       void quietly(() => inputs.outbox.forget(sessionID));
+      void quietly(() => inputs.runtime.forget(sessionID));
       void quietly(() => forgetCheckpoint(ctx, sessionID));
     }
   }
@@ -397,11 +405,12 @@ async function setup(ctx: PluginContext, runtime: PluginRuntime): Promise<(() =>
     ...((await ctx.agent.get({ agentID, location: { directory: ctx.location.directory } })).data.permissions ?? []),
     ...((await ctx.session.get({ sessionID })).permissions ?? []),
   ];
+  const fork = createFork(ctx);
   const layer = createSessionLayer({
     warn: runtime.warn,
     readOnly: async (agent, sessionID) => isReadOnly(await rules(agent, sessionID)),
     directory: ctx.location.directory,
-    connect: ({ permission }) => startAgent({ binary: binary(), cwd: ctx.location.directory, env: runtime.env, clientVersion: PLUGIN_VERSION, permission, warn: runtime.warn }),
+    connect: async ({ permission }) => startAgent({ binary: binary(), cwd: ctx.location.directory, env: { ...runtime.env, ...(await fork.env()) }, clientVersion: PLUGIN_VERSION, permission, warn: runtime.warn }),
     askPermission: createPermissionBridge(ctx.permission, {
       paths: { directory: ctx.location.directory, projectDirectory: ctx.location.project.directory, home: runtime.homedir },
       shell: runtime.env.SHELL || (runtime.platform === "win32" ? "powershell.exe" : "/bin/sh"),
@@ -410,7 +419,7 @@ async function setup(ctx: PluginContext, runtime: PluginRuntime): Promise<(() =>
     store: createConversationStore(ctx.storage, ctx.location.directory),
     onModels: createModelSink(ctx, state, runtime.warn, connection),
   });
-  const inputs: InputState = { registry: createInputRegistry(), outbox: createOutbox(ctx.storage), context: createContextTracker() };
+  const inputs: InputState = { registry: createInputRegistry(), outbox: createOutbox(ctx.storage), context: createContextTracker(), runtime: createRuntimeInput(ctx) };
   const discovery = createDiscovery(layer, state, runtime, connection);
   const saveWindow = createWindowSink(ctx, state, runtime.warn);
 
@@ -439,20 +448,21 @@ async function setup(ctx: PluginContext, runtime: PluginRuntime): Promise<(() =>
         }
       }),
       ...registerHooks(ctx, state, layer, inputs, saveWindow, connection, createPageAnswers(runtime.env),
-        async (agent, sessionID) => allowsTodos(await rules(agent, sessionID))),
+        async (agent, sessionID) => allowsTodos(await rules(agent, sessionID)), fork),
     ], () => connection.close());
   } catch (error: unknown) {
     connection.close();
     await closeLayer(layer, runtime.warn);
     throw error;
   }
-  const stopWatching = watchSessions(ctx, layer, inputs);
+  const stopWatching = watchSessions(ctx, { ...layer, remove: (sessionID) => { fork.calls.forget(sessionID); return layer.remove(sessionID); } }, inputs);
   return once(async () => {
     connection.close();
     discovery.stop();
     stopWatching();
     await disposeAll(registrations);
     await closeLayer(layer, runtime.warn);
+    await fork.close();
   });
 }
 

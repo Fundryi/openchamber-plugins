@@ -5,6 +5,7 @@ import { PROVIDER_ID, resolveSlug } from "./catalog.js";
 import { digest } from "./continuity/checkpoint.js";
 import type { ModelGroup } from "./catalog.js";
 import { toolNameForKind } from "./tool-name.js";
+import { NothingToSend } from "./fork/runtime-input.js";
 import { TurnDeclined } from "./types.js";
 import type { AgentUpdate, PageAnswer, PromptPart, SessionLayer, SubmittedInput, ToolCallReport, TurnObserver, TurnRequest, TurnResult } from "./types.js";
 import type { Result as PageResult } from "./page-answers.js";
@@ -42,7 +43,9 @@ export interface Dependencies {
   /** The submitted input offered for this session under this token; undefined when missing, unknown, taken, or offered for another session. */
   readonly takeInput: (token: string | undefined, sessionID: string) => SubmittedInput | undefined;
   /** Awaited just before this request's messages are handed to the agent. A rejection stops the turn before anything is sent. */
-  readonly beforeSend: (sessionID: string, messageIDs: readonly string[]) => ReturnType<TurnObserver["beforePrompt"]>;
+  readonly beforeSend: (sessionID: string, messageIDs: readonly string[], conversationID?: string) => ReturnType<TurnObserver["beforePrompt"]>;
+  readonly afterSend?: (messageIDs: readonly string[]) => void;
+  readonly renderer?: (turn: { readonly sessionID: string; readonly agent: string; readonly directory?: string; readonly nativePlan: boolean }) => Renderer;
   readonly pageAnswers?: (mode: "verify" | "claim", sessionID: string, answers: readonly PageAnswer[], signal?: AbortSignal) => Promise<readonly PageResult[]>;
   readonly steering?: {
     readonly owned: () => boolean;
@@ -442,7 +445,7 @@ export function createLanguageModel(modelID: string, dependencies: Dependencies)
         ? await canShowPlan(dependencies.canShowTodos, { agent, sessionID, signal })
         : false;
       if (options.abortSignal?.aborted) throw new DOMException("The turn was aborted", "AbortError");
-      const renderer = createRenderer(dependencies.directory, nativePlan);
+      const renderer = dependencies.renderer?.({ sessionID, agent, nativePlan, ...(dependencies.directory === undefined ? {} : { directory: dependencies.directory }) }) ?? createRenderer(dependencies.directory, nativePlan);
       const selectedInput = input;
       let cancelled = false;
       let ended = false;
@@ -508,7 +511,8 @@ export function createLanguageModel(modelID: string, dependencies: Dependencies)
             } } : {}),
           };
           void Promise.resolve().then(() => dependencies.run(request, {
-            beforePrompt: () => selectedInput.messageIDs.length ? dependencies.beforeSend(sessionID, selectedInput.messageIDs) : Promise.resolve(),
+            beforePrompt: (conversationID) => selectedInput.messageIDs.length || dependencies.afterSend ? dependencies.beforeSend(sessionID, selectedInput.messageIDs, conversationID) : Promise.resolve(),
+            onDispatched: () => dependencies.afterSend?.(selectedInput.messageIDs),
             ...(steering ? { onSteer: steering.offer, drainSteers: steering.drain } : {}),
             ...(selectedInput.pages?.length ? { claimPages: async (claimSignal: AbortSignal) => {
               const deliverySignal = AbortSignal.any([signal, claimSignal]);
@@ -549,6 +553,9 @@ export function createLanguageModel(modelID: string, dependencies: Dependencies)
               if (error instanceof TurnDeclined && !steering?.committed) {
                 emit([{ type: "text-start", id: "declined-notice" }, { type: "text-delta", id: "declined-notice", delta: DECLINED_NOTICE }, { type: "text-end", id: "declined-notice" }]);
                 finish({ stopReason: "permission_declined", usage: undefined, contextTokens: dependencies.carriedContextTokens?.(sessionID) });
+              } else if (error instanceof NothingToSend) {
+                emit([{ type: "text-start", id: "no-input-notice" }, { type: "text-delta", id: "no-input-notice", delta: NO_INPUT_NOTICE }, { type: "text-end", id: "no-input-notice" }]);
+                finish({ stopReason: "no_user_input", usage: undefined, contextTokens: dependencies.carriedContextTokens?.(sessionID) });
               } else {
                 fail(error);
               }
