@@ -206,6 +206,7 @@ test("a synthetic resume prompts the agent once, and context goes out first and 
 });
 
 const failedReply = (id: string) => ({ id, type: "assistant", model: MODEL_REF, finish: "error", error: { type: "provider.unknown", message: "Antigravity could not verify this conversation." }, content: [] });
+const noticeReply = { id: "n1", type: "assistant", model: MODEL_REF, finish: "stop", rawFinish: "no_user_input", content: [{ type: "text", text: NO_INPUT_NOTICE }] };
 const restartNotice = { id: "s2", type: "synthetic", text: "SERVER-RESTARTED", metadata: { notice: "restart" } };
 const asMessage = (record: { id: string; type: string; text?: string }) => message(record.id, record.type === "assistant" ? "assistant" : "user", record.text ?? "");
 
@@ -215,6 +216,7 @@ test.each([
   { name: "a user message after several failed attempts", restart: true, agentMode: "embedded-context", inHistory: ["SERVER-RESTARTED", "FAILED-ASK-ONE", "FAILED-ASK-TWO"], after: [
     restartNotice, failedReply("e2"), { id: "u3", type: "user", text: "FAILED-ASK-ONE" }, failedReply("e3"), { id: "u4", type: "user", text: "FAILED-ASK-TWO" }, failedReply("e4"), { id: "u5", type: "user", text: "NEXT-ASK" },
   ] },
+  { name: "a user message after a plugin reload and the host's empty retry", restart: true, agentMode: "embedded-context", after: [noticeReply, { id: "u2", type: "user", text: "NEXT-ASK" }], inHistory: [] },
   { name: "a restart with a CLI that cannot take history", restart: true, agentMode: undefined, after: [{ id: "u2", type: "user", text: "NEXT-ASK" }], inHistory: [] },
   { name: "a user message after the user stopped the turn", restart: false, agentMode: "embedded-context", after: [{ id: "u2", type: "user", text: "NEXT-ASK" }], inHistory: [] },
 ])("a cut-off turn continues with $name", async ({ restart, agentMode, after, inHistory }) => {
