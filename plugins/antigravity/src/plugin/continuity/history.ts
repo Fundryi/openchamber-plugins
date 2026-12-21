@@ -137,6 +137,7 @@ export function historyEntries(records: readonly unknown[], messages: readonly R
     }
     if (value.type !== "user" && value.type !== "assistant") continue;
     if (value.type === "assistant" && value.rawFinish === "no_user_input") continue;
+    if (value.type === "assistant" && object(value.model) && value.model.providerID === PROVIDER_ID && parts(value.content).some((part) => part.type === "tool")) partial = true;
     const index = positions.get(value.id);
     if (index === undefined) {
       if (value.type === "user" || textParts(value.content).some((text) => text.trim())) partial = true;

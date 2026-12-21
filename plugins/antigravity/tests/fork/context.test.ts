@@ -236,7 +236,7 @@ test.each([
     model = await openModel(fake);
   }
   for (const record of after) if (record.type === "user") await fake.fireSession("prompt", { sessionID: SESSION_ID, messageID: record.id });
-  const cutReply = { id: "a1", type: "assistant", model: MODEL_REF, finish: "error", error: { type: "aborted", message: "Step interrupted" }, content: [{ type: "text", text: cut.text }] };
+  const cutReply = { id: "a1", type: "assistant", model: MODEL_REF, finish: "error", error: { type: "aborted", message: "Step interrupted" }, content: [{ type: "text", text: cut.text }, { type: "tool", id: "t1", name: "antigravity_execute", state: { status: "completed", input: {}, content: [] } }] };
   const records = [...cutRecords, cutReply, ...after];
   const messages = [...cutRecords.map(asMessage), message("a1", "assistant", cut.text), ...after.map(asMessage)];
   const continued = await turn(fake, model, records, messages, [MEMORY_V1]);
@@ -253,9 +253,11 @@ test.each([
   for (const text of ["ANSWER-BLUE", "TASK-ONE"]) expect(times(text)).toBe(restart && agentMode ? 1 : 0);
   for (const text of inHistory) expect(times(text)).toBe(1);
   expect(continued.text.includes("has not seen the earlier messages")).toBe(restart && !agentMode);
+  expect(continued.text.includes("received only part of the earlier conversation")).toBe(restart && Boolean(agentMode));
 
   await fake.fireSession("prompt", { sessionID: SESSION_ID, messageID: "u9" });
-  await turn(fake, model, [...records, continued.reply("a9"), { id: "u9", type: "user", text: "LAST-ASK" }], [...messages, message("a9", "assistant", continued.text), message("u9", "user", "LAST-ASK")], [MEMORY_V1]);
+  const settled = await turn(fake, model, [...records, continued.reply("a9"), { id: "u9", type: "user", text: "LAST-ASK" }], [...messages, message("a9", "assistant", continued.text), message("u9", "user", "LAST-ASK")], [MEMORY_V1]);
+  expect(settled.text).not.toContain("earlier");
   const last = (await prompts(logPath))[2]!;
   expect((JSON.parse(last) as { sessionId: string }).sessionId).toBe(now!);
   expect(last).toContain("LAST-ASK");
