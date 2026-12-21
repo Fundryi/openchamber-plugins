@@ -1,3 +1,4 @@
+import { pickerName } from "./fork/models.js";
 import type { ModelInfo } from "./host.js";
 import type { AgentModel } from "./types.js";
 
@@ -41,7 +42,7 @@ export function groupModels(models: readonly AgentModel[]): ModelGroup[] {
 export function toModelInfo(group: ModelGroup, window: number): ModelInfo {
   const only = group.variants.length === 1 ? group.variants[0] : undefined;
   return {
-    id: group.id, modelID: group.id, providerID: PROVIDER_ID, name: only?.name ?? group.name,
+    id: group.id, modelID: group.id, providerID: PROVIDER_ID, name: pickerName(group.id) ?? only?.name ?? group.name,
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
     variants: only ? [] : group.variants.map((variant) => ({ id: variant.id, settings: { effort: variant.id, slug: variant.slug } })),
     time: { released: 0 }, cost: [], status: "active", enabled: true,
