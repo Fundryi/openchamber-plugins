@@ -147,6 +147,11 @@ export function runtimeText(record: unknown): string | undefined {
   return undefined;
 }
 
+export function runtimeHistory(record: Record<string, unknown>): string | undefined {
+  const stale = isRecord(record.metadata) && record.metadata.source === CHECK_IN_SOURCE;
+  return stale ? undefined : runtimeText(record);
+}
+
 function readContext(text: string, removals: boolean, into: Map<string, string | null>): void {
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index++) {

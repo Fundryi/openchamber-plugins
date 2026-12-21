@@ -1,5 +1,6 @@
 import type { RequestMessage } from "../user-input.js";
 import { PROVIDER_ID } from "../catalog.js";
+import { runtimeHistory } from "../fork/runtime-input.js";
 import { LOCAL_SUMMARY_KEY, LOCAL_SUMMARY_VERSION } from "../side-requests.js";
 
 type ObjectValue = Record<string, unknown>;
@@ -126,6 +127,12 @@ export function historyEntries(records: readonly unknown[], messages: readonly R
         continue;
       }
       add({ role: "summary", text: value.summary });
+      continue;
+    }
+    const runtime = runtimeHistory(value);
+    if (runtime !== undefined) {
+      if (messages[positions.get(value.id) ?? -1]?.role === "user") add({ role: "user", text: runtime });
+      else partial = true;
       continue;
     }
     if (value.type !== "user" && value.type !== "assistant") continue;
