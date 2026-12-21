@@ -75,4 +75,4 @@ Code: `src/plugin/fork/runtime-input.ts`, `src/plugin/fork/title.ts`. Test: `tes
 
 ## Model names
 
-- `fork/models.ts` renames the two orchestrators to "Orchestrator: Carbon plans, Hydrogen executes" (confirmed by the CLI's strings) and "Orchestrator: Neon plans, delegates the work" (executor unconfirmed). Every other model keeps the CLI's name. The README section "The models in the picker" explains them; Helium's role and the Neon orchestrator's executor are unconfirmed in the CLI's own sources.
+- `fork/models.ts` renames the two orchestrators to "Orchestrator: Carbon plans, Hydrogen executes" (confirmed by the CLI's strings) and "Orchestrator: Neon plans, delegates the work" (executor unconfirmed). Every other model keeps the CLI's name. The README section "The models in the picker" explains them; Helium (a cheaper Neon, nearly as capable at about half the price, per the owner) and the Neon orchestrator's executor are not described in the CLI's own sources.
