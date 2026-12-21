@@ -230,7 +230,7 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
     const handedSet = new Set(handed);
     const fresh = state.entries.filter((entry) => !handedSet.has(entry.id));
     if (fresh.length !== state.entries.length) state.parts.splice(0, state.entries.length, ...fresh.map((entry) => entry.part));
-    if (fresh.length === 0 && state.userParts === 0) throw new NothingToSend();
+    if (fresh.length === 0 && state.userParts === 0 && state.entries.length > 0) throw new NothingToSend();
     const restore = await handOver();
     if (fresh.length === 0) return restore;
     const suffixSet = new Set(state.suffixIDs);
