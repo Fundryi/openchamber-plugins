@@ -60,6 +60,8 @@ const CONTEXT_HEADER = "OpenChamber context for this session. A block replaces a
 const EXCLUDED_METADATA_KEY = "instruction";
 const PAGE_ANSWER_SOURCE = "openchamber-page-answer";
 const STEERING_NOTICE = "steering-interrupted";
+const CHECK_IN_SOURCE = "openchamber-check-in";
+const CHECK_IN_NOTE = "Your last answer was already delivered. Do not repeat it or write a new answer: only do what this message asks, then end your turn with no text.";
 const BACKGROUND_DELIVERY = Symbol.for("@opencode/plugin/background-delivery");
 const BACKGROUND_SOURCES = new Set(["subagent", "shell", "codemode"]);
 const ADAPTER_KEY = "antigravity.adapter";
@@ -138,7 +140,8 @@ export function runtimeText(record: unknown): string | undefined {
   if (record.type === "synthetic") {
     if (metadata === undefined || Object.keys(metadata).length === 0 || EXCLUDED_METADATA_KEY in metadata) return undefined;
     if (metadata.source === PAGE_ANSWER_SOURCE || metadata.notice === STEERING_NOTICE) return undefined;
-    return typeof record.text === "string" && record.text.trim() !== "" ? record.text : undefined;
+    if (typeof record.text !== "string" || record.text.trim() === "") return undefined;
+    return metadata.source === CHECK_IN_SOURCE ? `${record.text}\n\n${CHECK_IN_NOTE}` : record.text;
   }
   if (record.type === "shell" && metadata?.background !== true) return shellText(record);
   return undefined;
