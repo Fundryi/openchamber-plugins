@@ -42,12 +42,26 @@ async function forward(endpoint: ToolEndpoint, body: object, signal: AbortSignal
   }
 }
 
+function cardAction(input: Record<string, unknown>): boolean {
+  return input.action === "secret.request" || input.action === "secret.run" || (input.action === "secret.forget" && (input.saved === true || input.saved === "true"));
+}
+
 export function linkHandler(calls: CallRegistry, permission: Permission, endpoint: ToolEndpoint = {}): LinkHandler {
+  const cards = new Map<string, string | null>();
   return async (route, body, signal) => {
     const sessionID = typeof body.sessionID === "string" ? body.sessionID : undefined;
     if (route === "/call") {
-      if (!sessionID || typeof body.callID !== "string" || typeof body.tool !== "string") return {};
-      return forward(endpoint, { input: body.input, sessionID, callID: body.callID, tool: body.tool }, signal);
+      const input = typeof body.input === "object" && body.input !== null && !Array.isArray(body.input) ? body.input as Record<string, unknown> : undefined;
+      if (!sessionID || !input || typeof body.callID !== "string" || typeof body.tool !== "string") return {};
+      if (body.tool === "openchamber_render" || input.action === "render.page" || !calls.allowedTools(sessionID, [body.tool]).includes(body.tool)) return { error: "This tool is not available in this chat." };
+      if (cardAction(input)) {
+        const key = `${sessionID}\n${body.callID}`;
+        const approved = cards.get(key);
+        cards.delete(key);
+        const command = input.action === "secret.run" ? secretCommand({ program: input.program, args: input.args }) : undefined;
+        if (approved === undefined || (command !== undefined && ("error" in command || command.line !== approved))) return { error: CARD_UNATTACHED };
+      }
+      return forward(endpoint, { input, sessionID, callID: body.callID, tool: body.tool }, signal);
     }
     if (route === "/tools") {
       const names = Array.isArray(body.names) ? body.names.filter((name): name is string => typeof name === "string") : [];
@@ -64,13 +78,18 @@ export function linkHandler(calls: CallRegistry, permission: Permission, endpoin
     if (claim && "ambiguous" in claim) return { denied: CARD_AMBIGUOUS };
     const callID = claim?.id;
     if (card && callID === undefined) return { denied: CARD_UNATTACHED };
-    if (body.command === undefined) return { callID };
+    const key = `${sessionID}\n${callID}`;
+    if (body.command === undefined) {
+      if (card) cards.set(key, null);
+      return { callID };
+    }
     const command = secretCommand(body.command);
     if ("error" in command) return { callID, denied: command.error };
     const agent = calls.agent(sessionID);
     if (!agent) return { callID, denied: "Antigravity could not tell which agent is running this turn, so the command was not approved." };
     try {
       await permission.assert({ sessionID, agent, action: "shell", resources: [command.line], save: [`${command.program} *`] });
+      if (card) cards.set(key, command.line);
       return { callID };
     } catch (error) {
       return { callID, denied: declined(error) };

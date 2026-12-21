@@ -103,7 +103,7 @@ export function createRowsRenderer(options: { readonly directory?: string; reado
       if (entry.settled) return [];
       if (report.status === "completed" || report.status === "failed") return settle(entry, report.status);
       if (entry.started) return [];
-      entry.mode ??= modeOf(entry.report, nativePlan);
+      entry.mode = modeOf(entry.report, nativePlan);
       if (entry.mode?.type === "openchamber" || (entry.mode && entry.report.status === "in_progress")) return start(entry);
       return [];
     },

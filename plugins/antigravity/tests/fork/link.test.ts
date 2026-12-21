@@ -93,6 +93,17 @@ test("the bridge posts with the CLI's call id, reports its text, hides tools and
   }
 }, 20_000);
 
+test("the link forwards only visible tools, never pages, and card actions only after /begin", async () => {
+  const calls = createCallRegistry();
+  calls.noteTools("ses_1", { openchamber_notify: {}, openchamber_secret: {}, openchamber_render: {} });
+  const handler = linkHandler(calls, { assert: async () => {} });
+  const call = (tool: string, input: Record<string, unknown>) => handler("/call", { sessionID: "ses_1", tool, callID: "c1", input }, new AbortController().signal);
+  expect(await call("openchamber_report", { action: "report.send" })).toHaveProperty("error");
+  expect(await call("openchamber_render", { action: "render.page" })).toHaveProperty("error");
+  expect(await call("openchamber_secret", { action: "secret.run", program: "gh", args: [] })).toHaveProperty("error");
+  expect(await call("openchamber_notify", { action: "notify.send" })).toEqual({});
+});
+
 test("without an answer from the link the bridge lists the default tools and runs none", async () => {
   const child = spawn(process.execPath, [bridge], {
     env: { ...process.env, OPENCHAMBER_ANTIGRAVITY_LINK_URL: "http://127.0.0.1:9", OPENCHAMBER_ANTIGRAVITY_LINK_TOKEN: "x", OPENCHAMBER_SESSION_ID: "ses_1" },

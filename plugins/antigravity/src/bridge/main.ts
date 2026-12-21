@@ -128,7 +128,7 @@ async function callTool(name: unknown, input: unknown, signal: AbortSignal): Pro
   const deadline = card ? AbortSignal.any([signal, AbortSignal.timeout(CARD_DEADLINE_MS)]) : signal;
   const timedOut = () => card && deadline.aborted && !signal.aborted;
   const secret = args.action === "secret.run";
-  const begun = await ask("/begin", { tool: tool.name, arguments: input, card, ...(secret ? { command: { program: args.program, args: args.args } } : {}) }, deadline, card ? undefined : LINK_TIMEOUT_MS);
+  const begun = await ask("/begin", { tool: tool.name, arguments: input ?? {}, card, ...(secret ? { command: { program: args.program, args: args.args } } : {}) }, deadline, card ? undefined : LINK_TIMEOUT_MS);
   if (secret && timedOut()) return result(failure(args.action, { message: "The user has not answered the approval prompt yet. Ask in text whether to ask again.", kind: "runtime" }));
   if (typeof begun?.denied === "string") return result(failure(args.action, { message: begun.denied, kind: "permission" }));
   const claimed = typeof begun?.callID === "string" ? begun.callID : undefined;

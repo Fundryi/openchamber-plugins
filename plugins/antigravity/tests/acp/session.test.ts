@@ -925,7 +925,7 @@ test("a relay is cancelled when the connection did not advertise HTTP", async ()
   }
 });
 
-test("without the native bridge an OpenChamber stdio call goes to permission planning and other MCP calls are cancelled", async () => {
+test("without the native bridge a well-formed OpenChamber stdio call is allowed and other MCP calls or pages are cancelled", async () => {
   const { layer, connections, permit, checks } = setup();
   await layer.listModels();
   const connection = connections[0]!;
@@ -936,7 +936,11 @@ test("without the native bridge an OpenChamber stdio call goes to permission pla
     expect(await permit(relayPermission("acp-2", "other"))).toEqual({ outcome: { outcome: "cancelled" } });
     expect(checks).toEqual([]);
     expect(await permit(relayPermission("acp-2", "openchamber_63affac7"))).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
-    expect(checks).toHaveLength(1);
+    const page = relayPermission("acp-2", "openchamber");
+    expect(await permit({ ...page, toolCall: { ...page.toolCall, rawInput: { Arguments: {}, ServerName: "openchamber", ToolName: "openchamber_render" } } })).toEqual({ outcome: { outcome: "cancelled" } });
+    const spoofed = relayPermission("acp-2", "openchamber");
+    expect(await permit({ ...spoofed, toolCall: { ...spoofed.toolCall, kind: "other" } })).toEqual({ outcome: { outcome: "cancelled" } });
+    expect(checks).toEqual([]);
     connection.prompts[0]!.response.resolve(result);
     await turn;
   } finally {

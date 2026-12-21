@@ -41,7 +41,7 @@ function modelRef(value: unknown): TitleModel | undefined {
 async function titleModel(host: TitleHost, directory: string): Promise<TitleModel | undefined> {
   const agent = unwrap(await host.agent.get({ agentID: TITLE_AGENT, location: { directory } }).catch(() => undefined));
   const configured = isRecord(agent) ? agent.model : undefined;
-  if (configured !== undefined) return modelRef(configured);
+  if (configured != null) return modelRef(configured);
   if (host.model === undefined) return undefined;
   const fallback = unwrap(await host.model.default().catch(() => undefined));
   const base = modelRef(fallback);

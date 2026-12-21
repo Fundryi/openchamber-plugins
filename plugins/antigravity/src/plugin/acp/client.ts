@@ -302,12 +302,12 @@ async function connectChild(child: ChildProcessWithoutNullStreams, options: Star
     advertisedMode: (sessionId) => selectors.get(sessionId)?.advertised === true,
     closed,
     newSession: async (cwd, server, ownerSessionID) => {
-      const result = await call(agent.request("session/new", { cwd, mcpServers: supportsHttp && server ? [server] : openchamberServers(options.env, ownerSessionID) }));
+      const result = await call(agent.request("session/new", { cwd, mcpServers: server ? (supportsHttp ? [server] : []) : openchamberServers(options.env, ownerSessionID) }));
       selectors.set(result.sessionId, createModes(result));
       return sessionOf(result.sessionId, result);
     },
     resumeSession: async (sessionId, cwd, server, ownerSessionID) => {
-      const result = await call(agent.request("session/resume", { sessionId, cwd, mcpServers: supportsHttp && server ? [server] : openchamberServers(options.env, ownerSessionID) }));
+      const result = await call(agent.request("session/resume", { sessionId, cwd, mcpServers: server ? (supportsHttp ? [server] : []) : openchamberServers(options.env, ownerSessionID) }));
       selectors.set(sessionId, createModes(result, selectors.get(sessionId)?.advertised));
       return sessionOf(sessionId, result);
     },

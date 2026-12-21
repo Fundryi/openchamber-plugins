@@ -13,7 +13,7 @@ type HandOver = () => Promise<Restore>;
 
 export interface RuntimeInput {
   extend(request: ContextHookInput, submitted: SubmittedInput | undefined): Promise<SubmittedInput | undefined>;
-  beforeSend(sessionID: string, messageIDs: readonly string[], conversationID: string | undefined, handOver: HandOver): Promise<Restore>;
+  beforeSend(sessionID: string, messageIDs: readonly string[], conversationID: string | undefined, handOver: HandOver, target: SubmittedInput): Promise<Restore>;
   afterSend(messageIDs: readonly string[]): void;
   runtimeIDs(messageIDs: readonly string[]): readonly string[];
   forget(sessionID: string): Promise<void>;
@@ -33,9 +33,7 @@ interface RuntimeEntry {
 
 interface Pending {
   readonly sessionID: string;
-  readonly parts: PromptPart[];
   readonly entries: readonly RuntimeEntry[];
-  readonly userParts: number;
   readonly suffixIDs: readonly string[];
   readonly context: ReadonlyMap<string, string | null>;
 }
@@ -119,6 +117,19 @@ function shellText(record: Record<string, unknown>): string | undefined {
     "Output:",
     truncated(output),
   ].join("\n");
+}
+
+function editParts(target: SubmittedInput, keep: (part: PromptPart) => boolean, prefix?: PromptPart): void {
+  const parts = target.parts as PromptPart[];
+  const moved = new Map<number, number>();
+  const next: PromptPart[] = prefix ? [prefix] : [];
+  parts.forEach((part, index) => {
+    if (!keep(part)) return;
+    moved.set(index, next.length);
+    next.push(part);
+  });
+  for (const page of target.pages ?? []) (page as { partIndex: number }).partIndex = moved.get(page.partIndex) ?? page.partIndex;
+  parts.splice(0, parts.length, ...next);
 }
 
 export function runtimeText(record: unknown): string | undefined {
@@ -219,7 +230,7 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
     });
   };
 
-  const claimAndHandOver = async (state: Pending, handOver: HandOver): Promise<Restore> => {
+  const claimAndHandOver = async (state: Pending, handOver: HandOver, target: SubmittedInput): Promise<Restore> => {
     const key = HANDED_PREFIX + state.sessionID;
     let handed: string[];
     try {
@@ -229,25 +240,35 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
     }
     const handedSet = new Set(handed);
     const fresh = state.entries.filter((entry) => !handedSet.has(entry.id));
-    if (fresh.length !== state.entries.length) state.parts.splice(0, state.entries.length, ...fresh.map((entry) => entry.part));
-    if (fresh.length === 0 && state.userParts === 0 && state.entries.length > 0) throw new NothingToSend();
+    const stale = new Set(state.entries.filter((entry) => handedSet.has(entry.id)).map((entry) => entry.part));
+    if (stale.size) {
+      editParts(target, (part) => !stale.has(part));
+      if (target.parts.length === 0) throw new NothingToSend();
+    }
     const restore = await handOver();
     if (fresh.length === 0) return restore;
+    const freshIDs = new Set(fresh.map((entry) => entry.id));
     const suffixSet = new Set(state.suffixIDs);
     const kept = handed.filter((id) => suffixSet.has(id));
     try {
-      await ctx.storage.set(key, [...kept, ...fresh.map((entry) => entry.id)]);
+      await ctx.storage.set(key, [...kept, ...freshIDs]);
     } catch {
+      await restore?.().catch(() => undefined);
       throw new DeliveryNotRecorded();
     }
-    return restore;
+    return async () => {
+      await restore?.();
+      await withSessionLock(state.sessionID, async () => {
+        await ctx.storage.set(key, storedIDs(await ctx.storage.get(key)).filter((id) => !freshIDs.has(id)));
+      });
+    };
   };
 
-  const prepareContext = async (state: Pending, conversationID: string | undefined): Promise<ContextRecord | undefined> => {
+  const prepareContext = async (state: Pending, conversationID: string | undefined, target: SubmittedInput): Promise<ContextRecord | undefined> => {
     if (state.context.size === 0) return undefined;
     const stored = parseContextRecord(await ctx.storage.get(CONTEXT_PREFIX + state.sessionID).catch(() => undefined));
     const update = contextUpdate(new Map([[ADAPTER_KEY, ADAPTER_BLOCK], ...state.context]), stored, conversationID ?? null);
-    if (update.text !== undefined) state.parts.unshift({ kind: "text", text: update.text });
+    if (update.text !== undefined) editParts(target, () => true, { kind: "text", text: update.text });
     return update.record;
   };
 
@@ -260,17 +281,17 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
       const parts = [...entries.map((entry) => entry.part), ...submitted.parts];
       const messageIDs = [...submitted.messageIDs];
       pending.set(messageIDs, {
-        sessionID: request.sessionID, parts, entries, userParts: submitted.parts.length, suffixIDs, context: openchamberContext(request.system, request.messages),
+        sessionID: request.sessionID, entries, suffixIDs, context: openchamberContext(request.system, request.messages),
       });
       const pages = submitted.pages?.map((page) => ({ ...page, partIndex: page.partIndex + entries.length }));
       return { ...submitted, parts, messageIDs, ...(pages ? { pages } : {}) };
     },
-    async beforeSend(sessionID, messageIDs, conversationID, handOver) {
+    async beforeSend(sessionID, messageIDs, conversationID, handOver, target) {
       const state = pending.get(messageIDs);
       if (state === undefined || state.sessionID !== sessionID) return handOver();
       pending.delete(messageIDs);
-      const restore = await withSessionLock(sessionID, () => claimAndHandOver(state, handOver));
-      const record = await prepareContext(state, conversationID).catch(() => undefined);
+      const restore = await withSessionLock(sessionID, () => claimAndHandOver(state, handOver, target));
+      const record = await prepareContext(state, conversationID, target).catch(() => undefined);
       if (record !== undefined && record.conversation !== null) deliveries.set(messageIDs, { sessionID, record });
       return restore;
     },

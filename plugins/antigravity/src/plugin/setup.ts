@@ -235,7 +235,10 @@ function registerHooks(ctx: PluginContext, state: ProviderState, layer: SessionL
           directory: ctx.location.directory,
           groups: () => state.groups,
           takeInput: (token, sessionID) => inputs.registry.take(token, sessionID),
-          beforeSend: (sessionID, messageIDs, conversationID) => inputs.runtime.beforeSend(sessionID, messageIDs, conversationID, () => messageIDs.length ? recordHandover(inputs.outbox, sessionID, messageIDs) : Promise.resolve()),
+          beforeSend: (sessionID, messageIDs, conversationID, input) => {
+            const handOver = () => messageIDs.length ? recordHandover(inputs.outbox, sessionID, messageIDs) : Promise.resolve();
+            return input ? inputs.runtime.beforeSend(sessionID, messageIDs, conversationID, handOver, input) : handOver();
+          },
           afterSend: (messageIDs) => { inputs.runtime.afterSend(messageIDs); },
           renderer: fork.renderer,
           steering: {
@@ -453,6 +456,7 @@ async function setup(ctx: PluginContext, runtime: PluginRuntime): Promise<(() =>
   } catch (error: unknown) {
     connection.close();
     await closeLayer(layer, runtime.warn);
+    await fork.close();
     throw error;
   }
   const stopWatching = watchSessions(ctx, { ...layer, remove: (sessionID) => { fork.calls.forget(sessionID); return layer.remove(sessionID); } }, inputs);

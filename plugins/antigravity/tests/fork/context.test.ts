@@ -9,6 +9,7 @@ import { DEFAULT_CONTEXT_WINDOW } from "../../src/plugin/context-window.js";
 import { contextUpdate, createRuntimeInput, NothingToSend, openchamberContext, runtimeText } from "../../src/plugin/fork/runtime-input.js";
 import { AGENT_HEADER, INPUT_OPTION, KIND_HEADER, NO_INPUT_NOTICE, SESSION_HEADER } from "../../src/plugin/language-model.js";
 import { createPlugin } from "../../src/plugin/setup.js";
+import { DeliveryNotRecorded } from "../../src/plugin/types.js";
 import { createFakeContext, type FakeContext, type SessionHookInput } from "../support/fake-context.js";
 
 type Messages = SessionHookInput<"title">["messages"];
@@ -125,19 +126,34 @@ test("overlapping requests hand a runtime record once, and a failed handover lea
   const storage = new Map<string, unknown>();
   const runtime = createRuntimeInput({
     session: { context: async () => [{ id: "s1", type: "synthetic", text: "RESULT", metadata: { source: "subagent" } }] },
-    storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: unknown) => { storage.set(key, value); }, remove: async (key: string) => { storage.delete(key); } },
+    storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: unknown) => { if (failWrites) throw new Error("disk"); storage.set(key, value); }, remove: async (key: string) => { storage.delete(key); } },
   } as unknown as Parameters<typeof createRuntimeInput>[0]);
+  let failWrites = false;
+  const key = `fork-handed:${SESSION_ID}`;
   const request = { sessionID: SESSION_ID, system: [], messages: [message("a1", "assistant", "done"), message("s1", "user", "RESULT")] };
   const submitted = { parts: [], messageIDs: [] };
   const failing = await runtime.extend(request, submitted);
-  await expect(runtime.beforeSend(SESSION_ID, failing!.messageIDs, "agy-1", async () => { throw new Error("outbox"); })).rejects.toThrow("outbox");
-  expect(storage.has(`fork-handed:${SESSION_ID}`)).toBe(false);
+  await expect(runtime.beforeSend(SESSION_ID, failing!.messageIDs, "agy-1", async () => { throw new Error("outbox"); }, failing!)).rejects.toThrow("outbox");
+  expect(storage.has(key)).toBe(false);
   const first = await runtime.extend(request, submitted);
   const second = await runtime.extend(request, submitted);
-  await runtime.beforeSend(SESSION_ID, first!.messageIDs, "agy-1", async () => undefined);
-  await expect(runtime.beforeSend(SESSION_ID, second!.messageIDs, "agy-1", async () => undefined)).rejects.toBeInstanceOf(NothingToSend);
+  await runtime.beforeSend(SESSION_ID, first!.messageIDs, "agy-1", async () => undefined, first!);
+  await expect(runtime.beforeSend(SESSION_ID, second!.messageIDs, "agy-1", async () => undefined, second!)).rejects.toBeInstanceOf(NothingToSend);
   expect(second!.parts).toEqual([]);
-  expect(storage.get(`fork-handed:${SESSION_ID}`)).toEqual(["s1"]);
+  expect(storage.get(key)).toEqual(["s1"]);
+
+  storage.delete(key);
+  const retried = await runtime.extend(request, submitted);
+  const restore = await runtime.beforeSend(SESSION_ID, retried!.messageIDs, "agy-1", async () => undefined, retried!);
+  expect(storage.get(key)).toEqual(["s1"]);
+  await restore!();
+  expect(storage.get(key)).toEqual([]);
+
+  let restored = false;
+  const broken = await runtime.extend(request, submitted);
+  failWrites = true;
+  await expect(runtime.beforeSend(SESSION_ID, broken!.messageIDs, "agy-1", async () => async () => { restored = true; }, broken!)).rejects.toBeInstanceOf(DeliveryNotRecorded);
+  expect(restored).toBe(true);
 });
 
 test("a synthetic resume prompts the agent once, and context goes out first and only when changed", async () => {

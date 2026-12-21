@@ -48,14 +48,15 @@ function relayDecision(request: RequestPermissionRequest, conversation: Conversa
   const named = call.name === "call_mcp_tool";
   if (!raw || typeof raw !== "object") return named ? "cancel" : undefined;
   if (!named && !("ServerName" in raw) && !("ToolName" in raw)) return undefined;
-  if (!conversation.bridge && "ServerName" in raw && isOpenChamberServer(raw.ServerName)) return undefined;
-  if (!named || call.kind !== "execute" || call.locations?.length || !conversation.connection.supportsHttp) return "cancel";
+  const stdio = !conversation.bridge && "ServerName" in raw && isOpenChamberServer(raw.ServerName);
+  if (!named || call.kind !== "execute" || call.locations?.length || (!stdio && !conversation.connection.supportsHttp)) return "cancel";
   if (Object.keys(raw).length !== 3
     || !("ServerName" in raw) || typeof raw.ServerName !== "string"
     || !("ToolName" in raw) || typeof raw.ToolName !== "string"
     || !("Arguments" in raw) || !raw.Arguments || typeof raw.Arguments !== "object" || Array.isArray(raw.Arguments)) return "cancel";
   const once = request.options.filter((option) => option.kind === "allow_once");
   if (once.length !== 1 || !once[0]?.optionId || new Set(request.options.map((option) => option.optionId)).size !== request.options.length) return "cancel";
+  if (stdio) return raw.ToolName === "openchamber_render" ? "cancel" : "allow";
   return conversation.bridge?.offers(raw.ServerName, raw.ToolName) ? "allow" : "cancel";
 }
 
