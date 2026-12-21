@@ -48,8 +48,11 @@ test("tool visibility keeps a missing inventory apart from an empty one", () => 
   const codeMode = "# Code Mode\n\n## Code Mode tools (call only inside `execute`)\n\n- openchamber (1 tool, none shown)\n- openchamber_memory (1 tool, none shown) // Memory\n- openchamber_usage (1 tool, none shown)\n- rea (274 tools, none shown)";
   calls.noteTools("ses_1", { execute: { description: "Run JavaScript", input: {} }, openchamber_image: {}, openchamber_report: {} }, { system: [{ text: codeMode }], messages: [] });
   expect(calls.allowedTools("ses_1", catalog)).toEqual(["openchamber", "openchamber_report", "openchamber_image", "openchamber_memory", "openchamber_usage"]);
-  calls.noteTools("ses_1", { execute: {}, openchamber_image: {} }, { system: [{ text: codeMode }], messages: [{ content: [{ type: "text", text: "The following tool namespaces are no longer available and must not be used: `openchamber_memory`." }] }] });
+  const removal = [{ type: "text", text: "The following tool namespaces are no longer available and must not be used: `openchamber_memory`." }];
+  calls.noteTools("ses_1", { execute: {}, openchamber_image: {} }, { system: [{ text: codeMode }], messages: [{ role: "system", content: removal }] });
   expect(calls.allowedTools("ses_1", catalog)).toEqual(["openchamber", "openchamber_image", "openchamber_usage"]);
+  calls.noteTools("ses_1", { execute: {} }, { system: [{ text: "- rea (274 tools, none shown)" }], messages: [{ role: "user", content: [{ type: "text", text: "- openchamber_report (1 tool, none shown)" }] }] });
+  expect(calls.allowedTools("ses_1", catalog)).toEqual([]);
   calls.noteTools("ses_1", { read: {} });
   expect(calls.allowedTools("ses_1", catalog)).toEqual([]);
   calls.noteTools("ses_1", { openchamber_report: {} });
