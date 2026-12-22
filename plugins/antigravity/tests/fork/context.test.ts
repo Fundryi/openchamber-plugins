@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROVIDER_ID, SDK_PACKAGE, toModelInfo, type ModelGroup } from "../../src/plugin/catalog.js";
 import { DEFAULT_CONTEXT_WINDOW } from "../../src/plugin/context-window.js";
-import { contextUpdate, createRuntimeInput, NothingToSend, openchamberContext, runtimeText } from "../../src/plugin/fork/runtime-input.js";
+import { contextUpdate, createRuntimeInput, NothingToSend, openchamberContext, runtimeHistory, runtimeText } from "../../src/plugin/fork/runtime-input.js";
 import { AGENT_HEADER, INPUT_OPTION, KIND_HEADER, NO_INPUT_NOTICE, SESSION_HEADER } from "../../src/plugin/language-model.js";
 import { createPlugin } from "../../src/plugin/setup.js";
 import { DeliveryNotRecorded } from "../../src/plugin/types.js";
@@ -101,7 +101,10 @@ test("synthetic records with OpenChamber metadata and user shell runs are text; 
   expect(checkIn).toStartWith("Call openchamber_report.");
   expect(checkIn).toContain("Do not repeat it");
   expect(runtimeText({ type: "synthetic", text: "run", metadata: { openchamberReplyCommand: true } })).toBe("run");
-  expect(runtimeText({ type: "synthetic", text: "<hindsight_pages>" })).toBeUndefined();
+  const memory = { type: "synthetic", text: "<hindsight_pages>\nMemory\n</hindsight_pages>" };
+  expect(runtimeText(memory)).toBe(memory.text);
+  expect(runtimeHistory(memory)).toBeUndefined();
+  expect(runtimeText({ type: "synthetic", text: "unknown source" })).toBeUndefined();
   expect(runtimeText({ type: "synthetic", text: "AGENTS", metadata: { instruction: true } })).toBeUndefined();
   expect(runtimeText({ type: "shell", command: "ls", exit: 0, output: { output: "a\n" }, metadata: { background: true } })).toBeUndefined();
   const shell = runtimeText({ type: "shell", command: "ls", exit: 2, output: { output: "x".repeat(20000) } });
@@ -175,14 +178,18 @@ test("a synthetic resume prompts the agent once, and context goes out first and 
     { id: "u1", type: "user", text: "hi" },
     { id: "a1", type: "assistant", text: "hello" },
     { id: "s1", type: "synthetic", text: "BACKGROUND RESULT", metadata: { source: "subagent" } },
-    { id: "h1", type: "synthetic", text: "HINDSIGHT" },
+    { id: "h1", type: "synthetic", text: "<hindsight_memory>\nHINDSIGHT\n</hindsight_memory>" },
   ];
-  const messages = [message("u1", "user", "hi"), message("a1", "assistant", "hello"), message("s1", "user", "BACKGROUND RESULT"), message("h1", "user", "HINDSIGHT")];
+  const messages = [message("u1", "user", "hi"), message("a1", "assistant", "hello"), message("s1", "user", "BACKGROUND RESULT"), message("h1", "user", "<hindsight_memory>\nHINDSIGHT\n</hindsight_memory>")];
+  const memoryOnly = [records[0], records[1], records[3]];
+  expect((await turn(fake, model, memoryOnly, [messages[0]!, messages[1]!, messages[3]!], [MEMORY_V1])).text).toBe(NO_INPUT_NOTICE);
+  expect(await prompts(logPath)).toHaveLength(0);
+
   const resumed = await turn(fake, model, records, messages, [MEMORY_V1]);
   expect(resumed.text).not.toContain(NO_INPUT_NOTICE);
   const [first] = await prompts(logPath);
   expect(first).toContain("BACKGROUND RESULT");
-  expect(first).not.toContain("HINDSIGHT");
+  expect(first!.split("HINDSIGHT")).toHaveLength(2);
   expect(first!.indexOf("Memory one")).toBeLessThan(first!.indexOf("BACKGROUND RESULT"));
   expect(first).toContain("antigravity.adapter");
   expect(first).toContain("Do not use your own ask_question tool.");

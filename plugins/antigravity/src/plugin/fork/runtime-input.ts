@@ -29,6 +29,7 @@ export class NothingToSend extends Error {
 interface RuntimeEntry {
   readonly id: string;
   readonly part: PromptPart;
+  readonly memory: boolean;
 }
 
 interface Pending {
@@ -67,6 +68,7 @@ const BACKGROUND_SOURCES = new Set(["subagent", "shell", "codemode"]);
 const ADAPTER_KEY = "antigravity.adapter";
 const ADAPTER_TEXT = "You are running inside OpenChamber, a chat app, through its Antigravity extension. Your Markdown reply is rendered there, UI blocks included. OpenChamber's tools reach you through the MCP server named openchamber; the OpenChamber context blocks describe how to use them, with these differences in this chat: openchamber_render is not available, because its pages cannot be shown here. To ask the user anything, including a choice that sets the direction of the work, end your reply with a UI block (Choice and Input fields, or a Card per decision with a Button per option); the answer arrives as your next message. Do not use your own ask_question tool. For an HTML mockup, write it to a file in the project and show it with the openchamber tool's file.open action. Messages from OpenChamber, such as answers to your UI blocks, results of sessions you started, and a command the user ran from your reply with its output, arrive as your next prompt.";
 const ADAPTER_BLOCK = `<context key="${ADAPTER_KEY}">\n${ADAPTER_TEXT}\n${BLOCK_END}`;
+const MEMORY_BLOCK = /^<hindsight_(?:pages|page_refresh|memory|session_context)>/;
 const LOCKS = Symbol.for("openchamber.antigravity.fork.runtime-input-locks");
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -134,7 +136,12 @@ function editParts(target: SubmittedInput, keep: (part: PromptPart) => boolean, 
   parts.splice(0, parts.length, ...next);
 }
 
+function isMemory(record: unknown): record is { readonly text: string } {
+  return isRecord(record) && record.type === "synthetic" && typeof record.text === "string" && MEMORY_BLOCK.test(record.text);
+}
+
 export function runtimeText(record: unknown): string | undefined {
+  if (isMemory(record)) return record.text;
   if (!isRecord(record)) return undefined;
   const metadata = isRecord(record.metadata) ? record.metadata : undefined;
   if (record.type === "synthetic") {
@@ -149,7 +156,7 @@ export function runtimeText(record: unknown): string | undefined {
 
 export function runtimeHistory(record: Record<string, unknown>): string | undefined {
   const stale = isRecord(record.metadata) && record.metadata.source === CHECK_IN_SOURCE;
-  return stale ? undefined : runtimeText(record);
+  return stale || isMemory(record) ? undefined : runtimeText(record);
 }
 
 function readContext(text: string, removals: boolean, into: Map<string, string | null>): void {
@@ -234,7 +241,7 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
       const record = byID.get(id);
       if (hostDeliversBackground && isRecord(record?.metadata) && BACKGROUND_SOURCES.has(String(record.metadata.source))) return [];
       const text = runtimeText(record);
-      return text === undefined ? [] : [{ id, part: { kind: "text" as const, text } }];
+      return text === undefined ? [] : [{ id, part: { kind: "text" as const, text }, memory: isMemory(record) }];
     });
   };
 
@@ -285,7 +292,8 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
       if (submitted === undefined) return undefined;
       const suffixIDs = messagesAfterLastAssistant(request.messages).flatMap((message) => (typeof message.id === "string" ? [message.id] : []));
       const hostDeliversBackground = typeof Reflect.get(request, BACKGROUND_DELIVERY) === "function";
-      const entries = await runtimeEntries(request.sessionID, suffixIDs, hostDeliversBackground).catch((): RuntimeEntry[] => []);
+      const found = await runtimeEntries(request.sessionID, suffixIDs, hostDeliversBackground).catch((): RuntimeEntry[] => []);
+      const entries = submitted.parts.length === 0 && found.every((entry) => entry.memory) ? [] : found;
       const parts = [...entries.map((entry) => entry.part), ...submitted.parts];
       const messageIDs = [...submitted.messageIDs];
       pending.set(messageIDs, {

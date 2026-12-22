@@ -102,7 +102,7 @@ export function createFork(ctx: Pick<PluginContext, "permission">, endpoint: Too
   const link = createLink(linkHandler(calls, ctx.permission, endpoint));
   return {
     calls,
-    env: () => link.env().catch(() => ({})),
+    env: async () => ({ HINDSIGHT_DISABLE_HOOKS: "1", ...(await link.env().catch(() => ({}))) }),
     renderer({ sessionID, agent, directory, nativePlan }) {
       calls.turn(sessionID, agent);
       return createRowsRenderer({ sessionID, calls, nativePlan, ...(directory === undefined ? {} : { directory }) });
