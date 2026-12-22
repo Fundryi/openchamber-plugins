@@ -256,10 +256,9 @@ export function createRuntimeInput(ctx: Pick<PluginContext, "session" | "storage
     const handedSet = new Set(handed);
     const fresh = state.entries.filter((entry) => !handedSet.has(entry.id));
     const stale = new Set(state.entries.filter((entry) => handedSet.has(entry.id)).map((entry) => entry.part));
-    if (stale.size) {
-      editParts(target, (part) => !stale.has(part));
-      if (target.parts.length === 0) throw new NothingToSend();
-    }
+    const memory = new Set(state.entries.filter((entry) => entry.memory).map((entry) => entry.part));
+    if (stale.size) editParts(target, (part) => !stale.has(part));
+    if (target.parts.every((part) => memory.has(part))) throw new NothingToSend();
     const restore = await handOver();
     if (fresh.length === 0) return restore;
     const freshIDs = new Set(fresh.map((entry) => entry.id));

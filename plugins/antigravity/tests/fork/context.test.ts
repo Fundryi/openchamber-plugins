@@ -171,6 +171,22 @@ test("overlapping requests hand a runtime record once, and a failed handover lea
   expect(restored).toBe(true);
 });
 
+test("memory left over after another request took the result is not sent alone", async () => {
+  const storage = new Map<string, unknown>();
+  const records = [{ id: "s1", type: "synthetic", text: "RESULT", metadata: { source: "subagent" } }, { id: "h1", type: "synthetic", text: "<hindsight_memory>\nMemory\n</hindsight_memory>" }];
+  const runtime = createRuntimeInput({
+    session: { context: async () => records },
+    storage: { get: async (key: string) => storage.get(key), set: async (key: string, value: unknown) => { storage.set(key, value); }, remove: async (key: string) => { storage.delete(key); } },
+  } as unknown as Parameters<typeof createRuntimeInput>[0]);
+  const result = message("s1", "user", "RESULT");
+  const first = await runtime.extend({ sessionID: SESSION_ID, system: [], messages: [result] }, { parts: [], messageIDs: [] });
+  const second = await runtime.extend({ sessionID: SESSION_ID, system: [], messages: [result, message("h1", "user", records[1]!.text)] }, { parts: [], messageIDs: [] });
+  expect(second!.parts).toHaveLength(2);
+  await runtime.beforeSend(SESSION_ID, first!.messageIDs, "agy-1", async () => undefined, first!);
+  await expect(runtime.beforeSend(SESSION_ID, second!.messageIDs, "agy-1", async () => undefined, second!)).rejects.toBeInstanceOf(NothingToSend);
+  expect(storage.get(`fork-handed:${SESSION_ID}`)).toEqual(["s1"]);
+});
+
 test("a synthetic resume prompts the agent once, and context goes out first and only when changed", async () => {
   const { fake, logPath } = await start();
   const model = await openModel(fake);
